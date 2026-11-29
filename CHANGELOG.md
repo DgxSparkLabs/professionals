@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A pi session gets the full text of a message up to 32 KB instead of the `Long message ... pros read` pointer over 2 KB: a pi
+  session without a shell could not read it and never answered. Other harnesses are unchanged. Tests: `tests/test_v080.py`.
 - Card 1606: `pros team` and `pros list` show `needs approval` when a session waits on a permission, folder trust or imports
   dialog (before: a bare `dialog`), and the footer explains it. A joined session's tmux pane is now read too, so its dialog
   shows (before: `working` or `ready`). `waiting` (a command it started still runs) is unchanged. Tests: `tests/test_v080.py`.

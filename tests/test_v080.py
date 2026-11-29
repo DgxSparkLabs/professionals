@@ -170,6 +170,19 @@ class LiveStates(ProTestCase):
         self.wait_until(lambda: self.row("alpha")["activity"] == "working", 10, "working")
 
 
+class PiLongMessage(unittest.TestCase):
+    def test_a_pi_session_gets_the_whole_long_message(self):
+        import importlib.machinery, importlib.util
+        ld = importlib.machinery.SourceFileLoader("pros_mod_pi", PRO)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("pros_mod_pi", ld))
+        ld.exec_module(mod)
+        m = {"id": "m-1", "from": "user", "to": "a", "task": "t", "kind": "task", "attempt": 1, "body": "x" * 5000 + "END", "chain": ["a"], "reply_to": "user"}
+        self.assertIn("xEND", mod.render(m, pi=True))
+        self.assertIn("Long message (5003 bytes)", mod.render(m), "other harnesses keep the pointer")
+        m["body"] = "x" * 40000
+        self.assertIn("Long message (40000 bytes)", mod.render(m, pi=True))
+
+
 class Documented(unittest.TestCase):
     def test_documented(self):
         for f, words in ((("docs", "spec", "spec.md"), ("pros join", "asyncRewake", "waiting")), (("README.md",), ("pros join", "waiting")),

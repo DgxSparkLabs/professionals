@@ -56,6 +56,7 @@ UPSTREAM = "https://github.com/DgxSparkLabs/professionals"
 RAW_MARKET_URL = "https://raw.githubusercontent.com/DgxSparkLabs/professionals/main/.claude-plugin/marketplace.json"
 MIN_CLAUDE = (2, 1, 224)
 POINTER_BYTES = 2048
+PI_POINTER_BYTES = 32768  # a pi prompt travels as JSON (no paste limit), and a pi session may have no shell to run `pros read`
 REQUIRED_SECTIONS = ["Purpose", "In scope", "Out of scope", "Delegate when", "Tools"]
 
 DEFAULTS = {
@@ -1979,7 +1980,7 @@ def render(m, full=False, pi=False) -> str:
         lines.append("(possible duplicate: this id may already have been acted on before a restart; check before acting)")
     if int(m.get("attempt") or 1) > 1:
         lines.append("(previous attempt failed: check what is already done before repeating side effects)")
-    if not full and n > POINTER_BYTES:
+    if not full and n > (PI_POINTER_BYTES if pi else POINTER_BYTES):
         lines.append("Long message (%d bytes). Read it with: pros read %s" % (n, m["id"]))
     else:
         lines.append(sanitize(m["body"]))
