@@ -173,6 +173,18 @@ class PiSession(PiCase):
         self.assertEqual([l.split()[1] for l in self.pilog("pro-q") if l.startswith("PROMPT")], order)
         self.wait_until(lambda: all(m["state"] == "answered" for m in self.msgs() if m["kind"] == "task"), 20, "answered")
 
+    def test_failed_turn_does_not_block_the_next_answer(self):
+        """Card 1747 (11-29): an errored turn left its task live, so the next answer found two live tasks and was never sent."""
+        self.add_pi("err")
+        self.summon("err")
+        self.ok("send", "err", "ERROR resource_exhausted", "--task", "t-err")
+        self.wait_until(lambda: [l for l in self.pilog("pro-err") if l.startswith("PROMPT")], 20, "the failing prompt")
+        r = self.ok("ask", "err", "ECHO after the error", "--wait", "20")
+        self.assertIn("after the error", r.stdout)
+        bad = [m for m in self.msgs() if m["task"] == "t-err"]
+        self.assertEqual([m["state"] for m in bad if m["kind"] == "task"], ["injected"])  # the sender still gets the deadline note
+        self.assertFalse([m for m in bad if m["kind"] == "reply"])
+
     def test_pi_asks_claude(self):
         self.add_pi("asker")
         self.summon("asker")

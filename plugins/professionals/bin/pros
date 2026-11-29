@@ -2239,7 +2239,7 @@ def current_task(me, task=None):
         if task is not None and m["task"] != task:
             continue
         if task is None:
-            if m["state"] != "injected" or now() - m.get("injected_at", m["created"]) > cfg()["deliver_deadline_s"]:
+            if m["state"] != "injected" or m.get("turn_failed") or now() - m.get("injected_at", m["created"]) > cfg()["deliver_deadline_s"]:
                 continue
             live.append(m)
         if best is None or m.get("injected_at", m["created"]) >= best.get("injected_at", best["created"]):
@@ -2960,6 +2960,7 @@ class Bridge:
     def __init__(self, s, p):
         self.s, self.p, self.buf, self.n, self.pending = s, p, b"", 0, {}
         self.ready, self.busy, self.final, self.touched, self.rec = False, True, "", 0.0, {}
+        self.cur, self.err = None, False
 
     def say(self, text):
         sys.stdout.write(text)
@@ -3027,6 +3028,7 @@ class Bridge:
                 m, dst = what[1]
                 if ev.get("success") and (ev.get("data") or {}).get("disposition") != "handled":
                     mark_injected(m, "rpc", self.s)
+                    self.cur = m["id"]
                     with contextlib.suppress(OSError):
                         os.unlink(dst)
                     self.touch(state="busy", delivering="", task=m["task"])
@@ -3036,7 +3038,7 @@ class Bridge:
                     self.touch(state="idle", delivering="")
                     self.say("[bridge] prompt refused: %s\n" % ev.get("error", "handled by an extension"))
         elif t == "agent_start":
-            self.busy, self.final = True, ""
+            self.busy, self.final, self.err = True, "", False
             self.touch(state="busy")
         elif t == "message_update":
             d = ev.get("assistantMessageEvent") or {}
@@ -3048,11 +3050,15 @@ class Bridge:
             self.denied(ev)
         elif t == "agent_end":
             self.final = assistant_text(ev.get("messages")) or self.final
+            last = [x for x in ev.get("messages") or [] if isinstance(x, dict) and x.get("role") == "assistant"][-1:]
+            self.err = bool(last) and last[0].get("stopReason") == "error"
         elif t == "agent_settled":
             self.say("\n[bridge] turn done\n")
             with contextlib.suppress(Exception):
+                if self.err and not self.final.strip():
+                    turn_failed(self.cur)
                 auto_reply(self.s, self.final)
-            self.final, self.busy = "", False
+            self.final, self.busy, self.cur = "", False, None
             self.touch(state="idle", blocks=0)
         elif t == "extension_ui_request" and ev.get("method") in ("select", "confirm", "input", "editor"):
             self.send({"type": "extension_ui_response", "id": ev.get("id"), "cancelled": True})
@@ -3239,6 +3245,15 @@ def turn_writes(path, cap=24000):
     return list(reversed(keep))
 
 
+def turn_failed(mid):
+    """The provider failed this task's turn, no text came: it is no longer in flight, so the next answer goes out (card 1747).
+    The state stays: the sender still gets its deadline note."""
+    m = get_msg(mid) if mid else None
+    if m and m["kind"] == "task" and m["state"] == "injected":
+        m["turn_failed"] = True
+        save_msg(m)
+
+
 def auto_reply(s, final, transcript=None):
     """A turn ended with exactly one live unanswered task and no delegation pending: its final message is the reply.
     Replies then never depend on a Bash rule matching `pros reply` (seen live: four denied multi-line replies)."""
@@ -3248,7 +3263,7 @@ def auto_reply(s, final, transcript=None):
         if not final or not rec or not cfg()["auto_reply"]:
             return
         me = rec["name"]
-        live = [m for m in all_msgs() if m["to"] == me and m["kind"] == "task" and m["state"] == "injected"
+        live = [m for m in all_msgs() if m["to"] == me and m["kind"] == "task" and m["state"] == "injected" and not m.get("turn_failed")
                 and now() - m.get("injected_at", m["created"]) <= cfg()["deliver_deadline_s"]]
         if len({m["task"] for m in live}) != 1:
             return  # none, or several in flight: only an explicit `pros reply <task>` can say which one

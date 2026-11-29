@@ -109,6 +109,10 @@ def run_prompt(text, sfile, read_line):
             out({"type": "extension_ui_request", "id": "ui-1", "method": "confirm", "title": "Allow?", "message": "fake"})
             ans = read_line()
             log("DIALOG %s" % ans.strip())
+        elif cmd == "ERROR":  # the provider failed: Pi ends the run with an empty assistant message (card 1747)
+            out({"type": "agent_end", "messages": [{"role": "assistant", "content": [], "stopReason": "error", "errorMessage": rest}], "willRetry": False})
+            out({"type": "agent_settled", "aborted": False})
+            return
         elif cmd == "CRASH":
             os._exit(9)
     final = "fake-pi(model=%s thinking=%s) %s" % (MODEL, opt("--thinking", "-"), " | ".join(parts) or "done")
