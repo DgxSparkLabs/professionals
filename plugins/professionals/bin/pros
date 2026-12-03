@@ -1907,15 +1907,78 @@ def save_msg(m):
     write_json(msg_path(m["id"]), m)
 
 
+_MSGS = {}  # the rows of this process: {"dir": msgs dir, "rows": {file name: [key, message]}}
+MSG_CACHE_MIN, MSG_CACHE_OLD_S = 64, 2.0  # new or changed files before the cache is written again; a younger file is read, not cached
+
+
+def msgs_cache():
+    return run_dir("msgs-cache.json")  # beside msgs/, never in it
+
+
+def msg_key(st):
+    return [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]  # save_msg replaces the file: a change is a new inode and ctime
+
+
+def msgs_cache_load(d):
+    c = read_json(msgs_cache(), {})
+    rows = c.get("rows") if isinstance(c, dict) and c.get("v") == 1 else None
+    ok = isinstance(rows, dict) and all(isinstance(r, list) and len(r) == 2 and isinstance(r[1], dict) for r in rows.values())
+    _MSGS.clear()
+    _MSGS.update(dir=str(d), rows=rows if ok else {}, saved=set(rows) if ok else set())
+
+
+def msgs_cache_save(rows):
+    """Best effort: the files are the truth, the cache only saves reading them again."""
+    old = {n: r for n, r in rows.items() if now() - max(r[0][2:]) / 1e9 > MSG_CACHE_OLD_S}
+    tmp = run_dir(".msgs-cache.%d.%s.tmp" % (os.getpid(), uuid.uuid4().hex[:6]))
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"v": 1, "rows": old}, separators=(",", ":")))
+        os.replace(tmp, msgs_cache())
+        _MSGS["saved"] = set(old)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def msg_copy(m):
+    c = dict(m)
+    for k, v in m.items():
+        if type(v) in (list, dict):
+            c[k] = json.loads(json.dumps(v)) if any(type(x) in (list, dict) for x in (v if type(v) is list else v.values())) else v.copy()
+    return c
+
+
 def all_msgs():
+    """Every stored message, oldest first; the rows are the caller's own.  A file is read again only when it changed (before:
+    every command read every file, four to seven times; with thousands of messages that was the time of a reply or a wait)."""
     d = run_dir("msgs")
-    out = []
-    if d.is_dir():
-        for f in d.glob("m-*.json"):
-            m = read_json(f)
-            if isinstance(m, dict):
-                out.append(m)
-    return sorted(out, key=lambda m: m["created"])
+    if _MSGS.get("dir") != str(d):
+        msgs_cache_load(d)
+    was, rows = _MSGS["rows"], {}
+    try:
+        with os.scandir(d) as it:
+            files = [e for e in it if e.name.startswith("m-") and e.name.endswith(".json")]
+    except OSError:
+        files = []
+    for e in files:
+        try:
+            key, row = msg_key(e.stat()), was.get(e.name)
+            if row and row[0] == key:
+                rows[e.name] = row
+                continue
+            with open(e.path, "r", encoding="utf-8") as f:
+                key, m = msg_key(os.fstat(f.fileno())), json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict):
+            rows[e.name] = [key, m]
+    _MSGS["rows"] = rows
+    saved = _MSGS["saved"]
+    fresh = sum(1 for n, r in rows.items() if n not in saved or r is not was.get(n))
+    if saved - rows.keys() or fresh >= MSG_CACHE_MIN:  # a deleted message leaves the cache at once
+        msgs_cache_save(rows)
+    return sorted((msg_copy(r[1]) for r in rows.values()), key=lambda m: m["created"])
 
 
 def prune_msgs(days=None) -> int:
@@ -1942,6 +2005,9 @@ def prune_msgs(days=None) -> int:
                 with contextlib.suppress(OSError):
                     os.unlink(path)
             gone += 1
+    if gone:
+        with contextlib.suppress(OSError):
+            os.unlink(msgs_cache())  # no body of a pruned message stays in it
     return gone
 
 

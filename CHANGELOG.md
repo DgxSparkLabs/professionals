@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Speed: every command read every stored message 4 to 7 times, and a waiting `pros ask` did so again at every look, so a reply
+  took seconds once thousands of messages were kept. A file is now read again only when it changed; a private cache
+  (`run/msgs-cache.json`, 0600) is never the truth, and holds no deleted or pruned message. Tests: `tests/test_msg_scan.py`.
 - A pi session gets the full text of a message up to 32 KB instead of the `Long message ... pros read` pointer over 2 KB: a pi
   session without a shell could not read it and never answered. Other harnesses are unchanged. Tests: `tests/test_v080.py`.
 - Card 1606: `pros team` and `pros list` show `needs approval` when a session waits on a permission, folder trust or imports
