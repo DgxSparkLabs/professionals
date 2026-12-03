@@ -3981,8 +3981,9 @@ def done_tasks(me) -> list:
 
 
 def unrated(me) -> list:
-    rated = {}
-    return [(n, tk) for n, tk in done_tasks(me) if tk not in rated.setdefault(n, {r.get("task") for r in verdicts(n)})]
+    done = done_tasks(me)
+    rated = {n: {r.get("task") for r in verdicts(n)} for n in {n for n, _ in done}}  # each history file is read once, not once per task
+    return [(n, tk) for n, tk in done if tk not in rated[n]]
 
 
 def rate_nudge(name, task) -> str:
