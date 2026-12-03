@@ -4036,18 +4036,19 @@ def verdicts(name) -> list:
     return [r for r in hist_rows(name) if r.get("ev") == "rate"]
 
 
-def done_tasks(me) -> list:
+def done_tasks(me, ms=None) -> list:
     """(professional, task) of each DONE reply a professional sent to me for a task I sent, oldest first, one per task."""
-    mine = {m["task"] for m in all_msgs() if m["kind"] == "task" and m["from"] == me}
+    ms = all_msgs() if ms is None else ms
+    mine = {m["task"] for m in ms if m["kind"] == "task" and m["from"] == me}
     out = {}
-    for m in sorted(all_msgs(), key=lambda x: x.get("created", 0)):
+    for m in sorted(ms, key=lambda x: x.get("created", 0)):
         if m["kind"] == "reply" and m["to"] == me and m["from"] != me and m["task"] in mine and not m.get("suppressed"):
             out.setdefault(m["task"], m["from"])
     return [(n, tk) for tk, n in out.items()]
 
 
-def unrated(me) -> list:
-    done = done_tasks(me)
+def unrated(me, ms=None) -> list:
+    done = done_tasks(me, *([] if ms is None else [ms]))
     rated = {n: {r.get("task") for r in verdicts(n)} for n in {n for n, _ in done}}  # each history file is read once, not once per task
     return [(n, tk) for n, tk in done if tk not in rated[n]]
 
@@ -4981,13 +4982,14 @@ def cmd_read(a):
 
 def cmd_inbox(a):
     me = self_name()
-    rows = [m for m in all_msgs() if m["to"] == me and m["state"] == "queued"]
+    ms = all_msgs()
+    rows = [m for m in ms if m["to"] == me and m["state"] == "queued"]
     print("inbox for %s: %d unread" % (me, len(rows)))
     for m in rows:
         print("%s task=%s from=%s kind=%s  %s" % (m["id"], m["task"], m["from"], m["kind"], m["body"].replace("\n", " ")[:100]))
     if rows:
         print("read one with: pros read <id>")
-    todo = unrated(me) if not is_pro() else []
+    todo = unrated(me, ms) if not is_pro() else []
     if todo:  # 0.9.4: one line for all of them (was one rate line per task); the trail lists them
         by = {}
         for n, _ in todo:
@@ -5209,12 +5211,12 @@ def cmd_team(a):
                      "age_s": int(now() - rec["started"]), "queued": queue_len(s), "denied": den,
                      "workdir": rec["workdir"], "agents_status": agents_status().get(s, ""), "verdict": last_verdict(rec.get("entry") or rec["name"])})
     rows += adhoc_rows()
-    ms = all_msgs() if any(r["task"] for r in rows) else []
+    ms = all_msgs() if rows else []
     for r in rows:  # 0.8.1 (card 1601): what a working or waiting row works on, in words
         r["title"] = task_title(ms, r["name"], r["task"]) if r["task"] else ""
-    vms = all_msgs() if rows else []
+    titles = verdict_titles(ms)
     for r in rows:  # 0.8.6: what its verdicts say it does well and badly
-        r["good_at"], r["weak_at"] = strengths(r["name"], vms) if r.get("scope") != "adhoc" else ([], [])
+        r["good_at"], r["weak_at"] = strengths(r["name"], titles) if r.get("scope") != "adhoc" else ([], [])
     if a.json:
         print(json.dumps(rows, indent=1))
         return 0
@@ -5263,19 +5265,29 @@ def kind_words(text) -> set:
     return out
 
 
-def verdict_text(v, ms) -> str:
+def verdict_titles(ms) -> dict:
+    """{task id: the first line of its task message}: the messages are walked once, not twice per verdict."""
+    first, last = {}, {}
+    for m in ms:
+        if m["kind"] == "task":
+            first.setdefault(m["task"], m["to"])
+            last[m["task"], m["to"]] = m
+    return {t: task_title([last[t, to]], to, t) for t, to in first.items()}
+
+
+def verdict_text(v, titles) -> str:
     """What a verdict is about: its --kind, its reason, its task id and the task's first line."""
-    title = next((task_title(ms, m["to"], v["task"]) for m in ms if m["task"] == v.get("task") and m["kind"] == "task"), "") if v.get("task") else ""
+    title = titles.get(v["task"], "") if v.get("task") else ""
     return " ".join(x for x in (v.get("kind", ""), v.get("note", ""), v.get("task", ""), title) if x)
 
 
-def pick_standing(name, job, ms, t=None) -> dict:
+def pick_standing(name, job, titles, t=None) -> dict:
     """0.8.6: how a professional stands for a kind of job, from its verdicts.  score = sum of +1 good, 0 neutral, -1 bad,
     each halved per 7 days of age; blocked = 2 or more bads on this kind since its last good on it."""
     t = t or now()
     vs = [v for v in verdicts(name) if v.get("rating") in VERDICT_VAL]
     want = kind_words(job)
-    on = [v for v in vs if want & kind_words(verdict_text(v, ms))]
+    on = [v for v in vs if want & kind_words(verdict_text(v, titles))]
     score = lambda xs: sum(VERDICT_VAL[v["rating"]] * 0.5 ** ((t - float(v.get("t", t))) / 604800) for v in xs)
     bads = 0
     for v in reversed(on):
@@ -5297,12 +5309,12 @@ def busy_minutes(name, ms, t=None) -> int:
     return int(tot // 60)
 
 
-def strengths(name, ms) -> tuple:
+def strengths(name, titles) -> tuple:
     """(good at, weak at): the words that come back most in its good and in its bad verdicts, three and two at most."""
     cnt = {"good": {}, "bad": {}}
     for v in verdicts(name):
         if v.get("rating") in cnt:
-            for w in kind_words(verdict_text(v, ms)):
+            for w in kind_words(verdict_text(v, titles)):
                 cnt[v["rating"]][w] = cnt[v["rating"]].get(w, 0) + 1
     top = lambda d, n: [w for w, _ in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
     good = top(cnt["good"], 3)
@@ -5312,18 +5324,19 @@ def strengths(name, ms) -> tuple:
 def cmd_pick(a):
     """0.8.6 (card 1563): the best free professional for a kind of job, from the verdicts on it."""
     ms, t = all_msgs(), now()
+    titles = verdict_titles(ms)
     rows, busy = [], []
     for v in entry_views():
         if not v["enabled"]:
             continue
         if v["live"] not in ("", "idle") or v.get("activity") in ("working", "waiting"):  # 0.8.7: kept, to name when none is free
-            b = pick_standing(v["name"], a.job, ms, t)
+            b = pick_standing(v["name"], a.job, titles, t)
             if b["on_kind"] and not b["blocked"]:
                 busy.append(dict(b, activity=v.get("activity") or v["live"]))
             continue
         if v["state"] != "enabled" and v["live"] != "idle":  # a changed folder starts only after the user's review; a live one takes work
             continue
-        p = pick_standing(v["name"], a.job, ms, t)
+        p = pick_standing(v["name"], a.job, titles, t)
         p["busy_min"] = busy_minutes(v["name"], ms, t)
         p["fit"] = len(kind_words(a.job) & kind_words(" ".join([v.get("description", "")] + list(v.get("tags") or []))))
         rows.append(p)
