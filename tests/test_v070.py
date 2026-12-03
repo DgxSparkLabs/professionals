@@ -182,8 +182,10 @@ class PiSession(PiCase):
         r = self.ok("ask", "err", "ECHO after the error", "--wait", "20")
         self.assertIn("after the error", r.stdout)
         bad = [m for m in self.msgs() if m["task"] == "t-err"]
-        self.assertEqual([m["state"] for m in bad if m["kind"] == "task"], ["injected"])  # the sender still gets the deadline note
+        self.assertEqual([m["state"] for m in bad if m["kind"] == "task"], ["failed"])  # stuck-wait fix: failed at once, not at the deadline
         self.assertFalse([m for m in bad if m["kind"] == "reply"])
+        note = [m for m in bad if m["kind"] == "note"]
+        self.assertTrue(note and "resource_exhausted" in note[-1]["body"] and note[-1]["outcome"] == "failed", note)
 
     def test_pi_asks_claude(self):
         self.add_pi("asker")

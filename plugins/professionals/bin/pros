@@ -67,6 +67,7 @@ DEFAULTS = {
     "max_ask_wait_s": 100, "auto_reply": True, "delivering_recover_s": 30, "pump_interval_s": 5, "trusted_marketplaces": [], "deny_paths": [], "sandbox": "auto",
     "publish_guard": "", "resume_max_days": 14, "max_resends": 1, "max_attempts": 2, "deadline_extend_max_s": 7200,
     "wake_on_send": True, "failover": True, "msg_retention_days": 30,
+    "max_queue": 0,  # a task to a professional with this many queued tasks goes to --fallback or is refused (0: no limit)
     "auto_unblock": True,  # a denial that no deny rule caused is unblocked by pros itself (entry auto_unblock: false turns it off)
     "blocked_models": ["fable"],  # a model whose name contains one of these runs only when the user stored it on that professional's entry
 }
@@ -2124,12 +2125,15 @@ def mark_injected(m, via, s=None):
     return m
 
 
-def notify(to, task, text, frm="pro", progress=False):
-    """System note into somebody's inbox/queue (never raises).  progress=True: a failover note, which never ends a wait."""
+def notify(to, task, text, frm="pro", progress=False, outcome=None):
+    """System note into somebody's inbox/queue (never raises).  progress=True: a failover note, which never ends a wait.
+    outcome (failed | timeout | dropped): the final state of the task this note ends; the waiting caller prints it."""
     try:
         nm = new_msg(frm, to, task, "note", frm, [to], text, now() + 3600)
         if progress:
             nm["progress"] = True
+        if outcome:
+            nm["outcome"] = outcome
         audit_msg_created(nm, "system")
         post(nm)
     except Exception as e:  # noqa: BLE001
@@ -2198,7 +2202,7 @@ def deliver_next(rec) -> bool:
                 os.unlink(dst)
             save_msg(m)
             audit_msg_failed(m, "paste_failed")
-            notify(m["from"], m["task"], "task %s to %s was not delivered (3 failed attempts: %s)" % (m["task"], m["to"], m.get("fail_reason", "no ack")))
+            notify(m["from"], m["task"], "dropped: task %s to %s was not delivered (3 failed attempts: %s)" % (m["task"], m["to"], m.get("fail_reason", "no ack")), outcome="dropped")
         else:
             save_msg(m)
             queue_release(dst)
@@ -2333,10 +2337,13 @@ def fresh_target(to):
         stop_session(rec, "stopped")
 
 
-def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallback=None, fresh=False):
+def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallback=None, fresh=False, deadline_s=None):
     """Store and deliver one message.  wake=True (B3): an allowlisted target that is not running is started (cap-checked).
-    fallback (B2): the professional a failed task is re-run on instead of a fresh session of `to`."""
+    fallback (B2): the professional a failed task is re-run on instead of a fresh session of `to`.
+    deadline_s: seconds the task may take (default deliver_deadline_s)."""
     me = self_name()
+    if deadline_s is not None and not deadline_s > 0:
+        die("--deadline must be a positive number of seconds", 2)
     if to != "user":
         check_name(to, "recipient")
     c = cfg()
@@ -2375,10 +2382,17 @@ def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallbac
             die("%s is not running; summon it first: pros summon %s" % (to, to), 5)
         wake_precheck(to, task)
         waking = True
+    full = queue_full(to) if kind == "task" and to != "user" and not adhoc_to else ""
+    if full and fallback:
+        print("%s; sending to the fallback %s" % (full, fallback), file=sys.stderr)
+        return do_send(fallback, body, task, kind, reply_to, wake, None, fresh, deadline_s)
+    if full:
+        audit_refused("no_target", to, task)
+        die("dropped: %s; wait, or name a --fallback" % full, 5)
     parent = current_task(me, task) if me != "user" else None
     base = (parent["chain"] if parent else [me]) if me != "user" else []
     chain = list(base) + [to]
-    deadline = now() + c["deliver_deadline_s"]
+    deadline = now() + (deadline_s or c["deliver_deadline_s"])
     if kind == "task":
         if to in base:
             die("delegation loop refused: %s would revisit %s (chain %s)" % (me, to, ">".join(chain)), 4)
@@ -2409,12 +2423,25 @@ def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallbac
     m["project"] = str(project_root())
     if fallback:
         m["fallback"] = fallback
+    if deadline_s:
+        m["deadline_s"] = float(deadline_s)
     if not is_pro() and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         m["origin_session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
     audit_msg_created(m)
     if waking:
         return m, wake_target(to, m, task, fresh)
     return m, post(m)
+
+
+def queue_full(to) -> str:
+    """'' or why a task to `to` may not queue: max_queue tasks already wait for its live session (0: no limit)."""
+    try:
+        cap = int(cfg().get("max_queue") or 0)
+    except (TypeError, ValueError):
+        cap = 0
+    rec = find_session(to) if cap > 0 else None
+    n = queue_len(rec["session"]) if rec else 0
+    return "queue full: %s has %d queued task(s) (max_queue %d)" % (to, n, cap) if rec and n >= cap else ""
 
 
 def summon_cap_reason(c, live, recent):
@@ -2516,7 +2543,8 @@ def sender_may_summon(frm) -> bool:
 
 
 def attempt_text(m, why):
-    return "%s %s" % (m["to"], {"died": "died while handling it", "stuck": "was stuck and was stopped"}.get(why, "missed its deadline"))
+    known = {"died": "died while handling it", "stuck": "was stuck and was stopped", "deadline": "missed its deadline"}
+    return "%s %s" % (m["to"], known.get(why, why))
 
 
 def try_failover(m, why) -> bool:
@@ -2534,7 +2562,7 @@ def try_failover(m, why) -> bool:
             if m["state"] not in ("queued", "injected") or m.get("superseded_by"):
                 return False
             nxt = m.get("fallback") or m["to"]
-            deadline = now() + cfg()["deliver_deadline_s"]
+            deadline = now() + (m.get("deadline_s") or cfg()["deliver_deadline_s"])
             par = get_msg(m["parent"]) if m.get("parent") else None
             if par:
                 deadline = min(deadline, par["deadline"] - 20)
@@ -2549,7 +2577,7 @@ def try_failover(m, why) -> bool:
             r = new_msg(m["from"], nxt, m["task"], "task", m["reply_to"], list(m["chain"][:-1]) + [nxt], m["body"], deadline, parent=m.get("parent"))
             r.update(attempt=attempt_no(m) + 1, retry_of=m["id"], attempt_root=attempt_group(m), fo_via=m["to"], project=m.get("project", ""),
                      fo_start=True, fo_fresh=nxt == m["to"], fo_why=attempt_text(m, why))
-            for k in ("fallback", "origin_session"):
+            for k in ("fallback", "origin_session", "deadline_s"):
                 if m.get(k):
                     r[k] = m[k]
             r["session"] = planned_for(nxt, r["project"])
@@ -2576,7 +2604,7 @@ def fail_last_attempt(m, why) -> bool:
     save_msg(m)
     audit_msg_failed(m, "recipient_died")
     notify(m["from"], m["task"], "task %s: attempt %d of %d failed (%s); no attempts left. Ask again if you still need it." % (
-        m["task"], attempt_no(m), max_attempts(), attempt_text(m, why)))
+        m["task"], attempt_no(m), max_attempts(), attempt_text(m, why)), outcome="failed")
     return True
 
 
@@ -2694,7 +2722,8 @@ def pump_inner():
                     for m in dead:
                         if try_failover(m, "died") or fail_last_attempt(m, "died"):
                             continue  # B2: re-run recorded (the start step tells the sender), or no attempt left
-                        notify(m["from"], m["task"], "%s died while handling task %s; summon it again to resend (marked possible duplicate)" % (rec["name"], m["task"]))
+                        notify(m["from"], m["task"], "%s died while handling task %s; summon it again to resend (marked possible duplicate)" % (rec["name"], m["task"]), outcome="failed")
+                    drop_queued_of_dead(rec)
                     continue
                 st = st_get(s)
                 if state in ("dialog", "limit", "stuck") and st.get("alerted") != state:
@@ -2740,7 +2769,8 @@ def pump_inner():
             why = rec_activity(rec)[0] if rec else "gone"
             why = "idle" if why == "ready" else why  # 0.8.7: "waiting" (on a command it started) is not "idle"
             last = " (attempt %d of %d; no attempts left)" % (attempt_no(m), max_attempts()) if max_attempts() > 1 and attempt_no(m) > 1 else ""
-            notify(m["from"], m["task"], "timeout: task %s to %s got no answer by its deadline (target state: %s)%s" % (m["task"], m["to"], why, last))
+            notify(m["from"], m["task"], "timeout: task %s to %s got no answer by its deadline (target state: %s)%s" % (m["task"], m["to"], why, last),
+                   outcome="dropped" if was_queued else "timeout")
     for m in all_msgs():
         if m["kind"] in ("reply", "note", "status") and m["state"] == "queued" and now() > m["deadline"]:
             m["state"], m["fail_reason"] = "failed", "expired unread"
@@ -2761,6 +2791,55 @@ def pump_inner():
         pst.write_text(str(now()))
         with contextlib.suppress(Exception):
             prune_msgs()
+
+
+def drop_queued_of_dead(rec):
+    """A dead session's queued, never delivered tasks are not left to their deadline: each is re-run (failover, which
+    uses --fallback) or failed with a "dropped" note to its sender.  None is dropped while another live session of the
+    same professional can still take it (adopt_orphans)."""
+    if find_session(rec["name"]):
+        return
+    for m in all_msgs():
+        if m["to"] != rec["name"] or m["kind"] != "task" or m["state"] != "queued" or m.get("session") not in (rec["session"], None):
+            continue
+        if m.get("fo_start"):
+            continue  # a re-run just recorded for this professional: start_reruns starts a fresh session for it
+        if try_failover(m, "died"):
+            continue
+        m = get_msg(m["id"]) or m
+        if m["state"] != "queued":
+            continue
+        m["state"], m["fail_reason"] = "failed", "recipient died before delivery"
+        save_msg(m)
+        audit_msg_failed(m, "recipient_stopped")
+        notify(m["from"], m["task"], "dropped: %s died before task %s was delivered; ask again or summon it" % (rec["name"], m["task"]), outcome="dropped")
+
+
+def adopt_orphans(rec):
+    """After a (re)start: queued tasks for this professional that sit in a queue no live session reads (a planned
+    pro-NAME queue, a restart under another scope) move to this session's queue, so they are delivered, not lost.
+    One whose deadline passed is dropped with a note to its sender."""
+    live = {r["session"] for r in sessions() if is_alive(r)}
+    for m in all_msgs():
+        if m["to"] != rec["name"] or m["kind"] != "task" or m["state"] != "queued" or m.get("session") in live:
+            continue
+        if rec.get("scope") == "project" and m.get("project") and rec.get("project") and m["project"] != rec["project"]:
+            continue  # a task for another project's session is never handed to this one
+        if now() > m["deadline"]:
+            m["state"], m["fail_reason"] = "failed", "deadline passed before delivery"
+            save_msg(m)
+            audit_msg_failed(m, "deadline_before_delivery")
+            notify(m["from"], m["task"], "dropped: task %s to %s passed its deadline before %s restarted" % (m["task"], m["to"], m["to"]), outcome="dropped")
+            continue
+        old = m.get("session")
+        m["session"] = rec["session"]
+        save_msg(m)
+        queue_add(rec["session"], m)
+        if old:
+            for f in queue_dir(old).glob("*-" + m["id"]) if queue_dir(old).is_dir() else []:
+                with contextlib.suppress(OSError):
+                    os.unlink(f)
+        log("adopted", msg=m["id"], frm=old, to=rec["session"])
 
 
 def extend_deadline(m, rec) -> bool:
@@ -2784,7 +2863,7 @@ def extend_deadline(m, rec) -> bool:
     if not noted:
         doing = "still in its turn (activity in the last 2 min)" if act == "working" else "still waiting on a command it started"
         notify(m["from"], m["task"], "task %s to %s passed its deadline, but %s is %s: no timeout; the deadline moves, up to %d min past the first one" % (
-            m["task"], m["to"], m["to"], doing, int(cfg()["deadline_extend_max_s"]) // 60))
+            m["task"], m["to"], m["to"], doing, int(cfg()["deadline_extend_max_s"]) // 60), progress=True)  # the task lives on: never ends a wait
     return True
 
 
@@ -2826,7 +2905,7 @@ def stop_session(rec, why="stopped", rerun=False):
             m["state"], m["fail_reason"] = "failed", "recipient stopped"
             save_msg(m)
             audit_msg_failed(m, "recipient_stopped")
-            notify(m["from"], m["task"], "%s was stopped; task %s was not delivered" % (rec["name"], m["task"]))
+            notify(m["from"], m["task"], "dropped: %s was stopped; task %s was not delivered" % (rec["name"], m["task"]), outcome="dropped")
     for m in all_msgs():
         if m["to"] == rec["name"] and m["kind"] == "task" and m["state"] == "injected":
             if rerun and (try_failover(m, "stuck") or fail_last_attempt(m, "stuck")):
@@ -2834,7 +2913,7 @@ def stop_session(rec, why="stopped", rerun=False):
             m["state"], m["fail_reason"] = "failed", "recipient %s" % why
             save_msg(m)
             audit_msg_failed(m, "recipient_stopped")
-            notify(m["from"], m["task"], "%s was %s while task %s was still unanswered; no answer will come" % (rec["name"], why, m["task"]))
+            notify(m["from"], m["task"], "%s was %s while task %s was still unanswered; no answer will come" % (rec["name"], why, m["task"]), outcome="failed")
     if not keep:
         with contextlib.suppress(OSError):
             shutil.rmtree(queue_dir(s))
@@ -3118,11 +3197,12 @@ class Bridge:
             self.final = assistant_text(ev.get("messages")) or self.final
             last = [x for x in ev.get("messages") or [] if isinstance(x, dict) and x.get("role") == "assistant"][-1:]
             self.err = bool(last) and last[0].get("stopReason") == "error"
+            self.err_text = str(last[0].get("errorMessage") or "") if self.err else ""
         elif t == "agent_settled":
             self.say("\n[bridge] turn done\n")
             with contextlib.suppress(Exception):
                 if self.err and not self.final.strip():
-                    turn_failed(self.cur)
+                    turn_failed(self.cur, getattr(self, "err_text", ""))
                 auto_reply(self.s, self.final)
             self.final, self.busy, self.cur = "", False, None
             self.touch(state="idle", blocks=0)
@@ -3311,13 +3391,22 @@ def turn_writes(path, cap=24000):
     return list(reversed(keep))
 
 
-def turn_failed(mid):
+def turn_failed(mid, err=""):
     """The provider failed this task's turn, no text came: it is no longer in flight, so the next answer goes out (card 1747).
-    The state stays: the sender still gets its deadline note."""
+    The waiting caller is told at once with the error text, never left to the deadline; a --fallback re-runs the task there."""
     m = get_msg(mid) if mid else None
-    if m and m["kind"] == "task" and m["state"] == "injected":
-        m["turn_failed"] = True
-        save_msg(m)
+    if not (m and m["kind"] == "task" and m["state"] == "injected"):
+        return
+    m["turn_failed"] = True
+    save_msg(m)
+    err = " ".join((err or "no error text").split())[:500]
+    if m.get("fallback") and try_failover(m, "turn failed: " + err):
+        return  # start_reruns (next pump pass) starts the fallback and tells the sender
+    m = get_msg(m["id"]) or m
+    m["state"], m["fail_reason"] = "failed", "turn failed: " + err
+    save_msg(m)
+    audit_msg_failed(m, "other")
+    notify(m["from"], m["task"], "failed: task %s to %s: its turn ended with an error and no answer (%s)" % (m["task"], m["to"], err), outcome="failed")
 
 
 def auto_reply(s, final, transcript=None):
@@ -4858,6 +4947,7 @@ def summon(name, scope, mode, model, allow_tools=False, fresh=False, fork=False,
                 die("%s did not become ready: %s\n%s" % (name, wwhy, "\n".join(pane.strip().splitlines()[-8:])), 5)
             retry_why = "resume failed (%s)" % wwhy
         resend_unanswered(rec)
+        adopt_orphans(rec)
         deliver_next(rec)
     ensure_pump()
     print("ready: %s session=%s scope=%s dir=%s reused=no secs=%.1f%s" % (
@@ -4940,7 +5030,7 @@ def resend_unanswered(rec):
             m["state"], m["fail_reason"] = "failed", "not resent: " + why
             save_msg(m)
             audit_msg_failed(m, "other")
-            notify(m["from"], m["task"], "%s restarted; task %s was not resent again (%s). Ask again if you still need it." % (rec["name"], m["task"], why))
+            notify(m["from"], m["task"], "dropped: %s restarted; task %s was not resent again (%s). Ask again if you still need it." % (rec["name"], m["task"], why), outcome="dropped")
             continue
         m["state"], m["dup"], m["session"], m["resends"] = "queued", True, rec["session"], n + 1
         save_msg(m)
@@ -4950,7 +5040,8 @@ def resend_unanswered(rec):
 # --------------------------------------------------------------------------- send / read / reply / ask / wait
 
 def cmd_send(a):
-    m, status = do_send(a.to, read_text_arg(a.text), a.task, a.kind, wake=not a.no_wake and cfg().get("wake_on_send") is not False, fallback=a.fallback, fresh=a.fresh)
+    m, status = do_send(a.to, read_text_arg(a.text), a.task, a.kind, wake=not a.no_wake and cfg().get("wake_on_send") is not False, fallback=a.fallback, fresh=a.fresh,
+                        deadline_s=a.deadline)
     fb = " fallback=%s" % m["fallback"] if m.get("fallback") else ""
     print("sent %s task=%s to=%s status=%s chain=%s%s" % (m["id"], m["task"], m["to"], status, ">".join(m["chain"]), fb))
     if m["kind"] == "task":
@@ -5126,10 +5217,31 @@ def describe_target(task):
     if not rec:
         return "%s is not running (stuck: gone)" % t
     state, reason = live_state(rec)
-    return "%s is %s%s; message is %s" % (t, state, " (%s)" % reason if reason else "", asked[-1]["state"])
+    m, extra = asked[-1], ""
+    if m["state"] == "queued" and m.get("session") == rec["session"]:
+        qd = queue_dir(rec["session"])
+        names = sorted(os.listdir(qd)) if qd.is_dir() else []
+        pos = next((i for i, f in enumerate(names) if f.endswith("-" + m["id"])), None)
+        extra = " (%d queued ahead of it)" % pos if pos is not None else ""
+    if m.get("resends"):
+        extra += " (resent after a restart)"
+    return "%s is %s%s; message is %s%s" % (t, state, " (%s)" % reason if reason else "", m["state"], extra)
+
+
+def final_state(code, r, task) -> tuple:
+    """(done | failed | timeout | dropped, reason): one final word for the caller of ask / wait."""
+    if code == 0 and r:
+        return "done", "%s answered" % r["from"]
+    if r:
+        line = next((x.strip() for x in r["body"].splitlines() if x.strip()), "")
+        return r.get("outcome") or ("timeout" if line.startswith("timeout:") else "failed"), line[:300]
+    if code == 5:
+        return "failed", "target unusable: %s" % describe_target(task)
+    return "timeout", "your wait ended; the task is still open, a late answer still arrives: pros wait %s" % task
 
 
 def finish_wait(code, r, task):
+    print("final: %s (%s)" % final_state(code, r, task), file=sys.stderr)
     if code in (0, 5) and r:
         print_msg(r)
         if code == 0 and r.get("kind") == "reply":
@@ -5166,7 +5278,7 @@ def cmd_ask(a):
                     audit_refused("cap_live" if "live cap" in str(e) else "cap_hourly", a.to, a.task)
                 raise
     with waiting(me, a.to, "?", now() + wait):  # registered before sending so a crossing ask is refused
-        m, status = do_send(a.to, read_text_arg(a.text), a.task, "task", fallback=a.fallback)
+        m, status = do_send(a.to, read_text_arg(a.text), a.task, "task", fallback=a.fallback, deadline_s=a.deadline)
         print("sent %s task=%s status=%s" % (m["id"], m["task"], status), file=sys.stderr)
         code, r = wait_for(m["task"], wait, register=False)
     return finish_wait(code, r, m["task"])
@@ -6038,7 +6150,8 @@ def build_parser():
     sp.add_argument("--kind", default="task", choices=["task", "reply", "note"])
     sp.add_argument("--no-wake", action="store_true", help="refuse (exit 5) instead of starting a professional that is not running")
     sp.add_argument("--fresh", action="store_true", help="run the task on a new session (an idle one is replaced; a busy one is refused, exit 5)")
-    sp.add_argument("--fallback", help="if the target dies or misses the deadline, re-run the task on this professional")
+    sp.add_argument("--fallback", help="if the target dies, fails its turn, misses the deadline or its queue is full, run the task on this professional")
+    sp.add_argument("--deadline", type=float, help="seconds the task may take before it fails or fails over (default: deliver_deadline_s)")
     sp.add_argument("--json", action="store_true")
     sp = add("read", cmd_read)
     sp.add_argument("id")
@@ -6052,7 +6165,8 @@ def build_parser():
     sp.add_argument("--task", help="your own task id; asking again with the same id and text returns the stored answer")
     sp.add_argument("--wait", type=float, default=90)
     sp.add_argument("--fresh", action="store_true", help="run the task on a new session (an idle one is replaced; a busy one is refused, exit 5)")
-    sp.add_argument("--fallback", help="if the target dies or misses the deadline, re-run the task on this professional")
+    sp.add_argument("--fallback", help="if the target dies, fails its turn, misses the deadline or its queue is full, run the task on this professional")
+    sp.add_argument("--deadline", type=float, help="seconds the task may take before it fails or fails over (default: deliver_deadline_s)")
     sp.add_argument("--json", action="store_true")
     sp = add("wait", cmd_wait)
     sp.add_argument("task")
