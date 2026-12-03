@@ -70,7 +70,39 @@ class PiTurnError(StuckCase):
         self.assertIn("boom", runs[0]["fail_reason"])
 
 
+    def test_denied_call_is_not_a_final_state(self):
+        """Review 48f29f8: a denial note under the running task ended the wait (exit 5, final: failed) while the task went on."""
+        guarded = os.path.join(self.fakehome, ".ssh", "id_ed25519")  # a path the pros guard always denies (as in test_v070)
+        r = self.pro("ask", "err", "READ %s\nSLEEP 3\nECHO after-denial" % guarded, "--wait", "40", "--task", "t-den")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("after-denial", r.stdout)
+        self.assertIn("final: done", r.stderr)
+
+
 class DeadSession(StuckCase):
+    def test_death_without_rerun_is_not_final_and_ends_with_one_final_note(self):
+        """Review 48f29f8: the died note said failed while the task stayed open (resent on the next summon), and a second final
+        note came at the deadline.  Now: the died note is progress; the deadline gives the one final note; no resend after it."""
+        self.config({"failover": False})
+        self.summon("alpha")
+        self.ok("send", "alpha", "SLEEP 30\nNOREPLY", "--task", "t-dead", "--deadline", "4")
+        self.wait_until(lambda: self.task_msg("t-dead")[0]["state"] == "injected", 20, "injected")
+        mid, s = self.task_msg("t-dead")[0]["id"], self.session_of("alpha")
+        self.kill(s)
+        self.ok("pump")
+        self.assertEqual(self.task_msg("t-dead")[0]["state"], "injected")  # still open: a summon resends it
+        self.assertEqual(self.notes("t-dead"), [])  # the died note is progress, not a final state
+        self.assertTrue([m for m in self.msgs() if m["task"] == "t-dead" and m.get("progress") and "died" in m["body"]])
+        time.sleep(5)
+        self.ok("pump")
+        self.summon("alpha")
+        self.ok("pump")
+        self.assertEqual(len([l for l in self.acts(s) if mid in l]), 1)  # delivered once, not resent after its final note
+        self.assertEqual(self.task_msg("t-dead")[0]["state"], "failed")
+        finals = self.notes("t-dead")
+        self.assertEqual(len(finals), 1, [n["body"] for n in finals])
+        self.assertEqual(finals[0].get("outcome"), "timeout")
+
     def test_queued_task_of_a_dead_session_is_dropped_with_a_note(self):
         self.config({"failover": False})
         self.busy_then_queued()
@@ -143,6 +175,15 @@ class DeadlineAndQueue(StuckCase):
         r = self.pro("send", "alpha", "ECHO hi", "--deadline", "0")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
+    def test_long_deadline_keeps_the_auto_reply(self):
+        """Review 48f29f8: past deliver_deadline_s the final message was no longer the reply of a task with a longer --deadline."""
+        self.config({"deliver_deadline_s": 3})
+        self.summon("alpha")
+        self.ok("send", "alpha", "SLEEP 5\nFINAL late-but-in-time\nNOREPLY", "--task", "t-long", "--deadline", "60")
+        r = self.pro("wait", "t-long", "--timeout", "30")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("late-but-in-time", r.stdout)
+
     def test_extended_deadline_does_not_end_the_wait_as_failed(self):
         self.summon("alpha")
         self.ok("send", "alpha", "SLEEP 30\nNOREPLY", "--task", "t-s", "--deadline", "2")
@@ -151,7 +192,7 @@ class DeadlineAndQueue(StuckCase):
         self.assertTrue(self.task_msg("t-s")[0].get("extended"))  # still in its turn: the deadline moved
         r = self.pro("wait", "t-s", "--timeout", "2")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-        self.assertIn("final: timeout", r.stderr)
+        self.assertIn("final: open", r.stderr)
         self.assertIn("still open", r.stderr)
 
     def test_queued_task_past_a_short_deadline_is_dropped(self):
@@ -184,7 +225,7 @@ class DeadlineAndQueue(StuckCase):
         r = self.pro("wait", "t-3", "--timeout", "1")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("1 queued ahead of it", r.stdout)
-        self.assertIn("final: timeout", r.stderr)
+        self.assertIn("final: open", r.stderr)
 
     def test_answered_ask_says_done(self):
         self.summon("alpha")

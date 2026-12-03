@@ -21,5 +21,5 @@ Map of `plugins/professionals/bin/pros` before this change (0.9.4 plus Unrelease
 - Dead session: its queued tasks are re-run (failover, which uses `--fallback`) or failed with a "dropped: <reason>" note to each sender.
 - Restart: a new session takes over queued tasks for its name from queues that no live session reads. Tasks whose deadline passed get "dropped".
 - `max_queue` (config, default 0 = no limit): a task to a target with that many queued tasks goes to `--fallback`, or is refused (exit 5, "dropped: queue full").
-- Every note that ends a task carries `outcome` (failed / timeout / dropped); its text is the reason. A deadline-extension note no longer ends a wait. `pros ask` and `pros wait` print one stderr line: `final: done|failed|timeout|dropped (reason)`.
+- Every note that ends a task carries `outcome` (failed / timeout / dropped); its text is the reason. A deadline-extension note no longer ends a wait. `pros ask` and `pros wait` print one stderr line: `final: done|failed|timeout|dropped|open (reason)` (`open`: the wait ended while the task lives on). Denial and "died, summon to resend" notes are progress, not final; a task's own `--deadline` also sets its auto-reply window.
 - `describe_target` shows the queue position and a restart resend.

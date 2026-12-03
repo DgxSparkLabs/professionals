@@ -7,8 +7,9 @@
   queued, never delivered tasks of a dead session are re-run (failover) or dropped with a note, not left to their deadline. A
   restarted session takes over its name's queued tasks from queues no live session reads. `pros send|ask --deadline SECONDS`.
   `max_queue` (default 0, no limit) refuses a task to a full queue, or sends it to `--fallback`. Every note that ends a task has an
-  `outcome`, and `ask`/`wait` print `final: done|failed|timeout|dropped (reason)`. A deadline-extension note no longer ends a
-  wait as if the task failed. Tests: `tests/test_stuck_wait.py`, `tests/test_v070.py`.
+  `outcome`, and `ask`/`wait` print `final: done|failed|timeout|dropped|open (reason)`. Deadline-extension, tool-denial and
+  "died, summon to resend" notes no longer end a wait as if the task failed (the task lives on). A task's own `--deadline`
+  also sets how long its final message is taken as the reply. Tests: `tests/test_stuck_wait.py`, `tests/test_v070.py`.
 - Speed: every command read every stored message 4 to 7 times, and a waiting `pros ask` did so again at every look, so a reply
   took seconds once thousands of messages were kept. A file is now read again only when it changed; a private cache
   (`run/msgs-cache.json`, 0600) is never the truth, and holds no deleted or pruned message. Tests: `tests/test_msg_scan.py`.

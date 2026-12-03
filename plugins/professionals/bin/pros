@@ -2309,7 +2309,7 @@ def current_task(me, task=None):
         if task is not None and m["task"] != task:
             continue
         if task is None:
-            if m["state"] != "injected" or m.get("turn_failed") or now() - m.get("injected_at", m["created"]) > cfg()["deliver_deadline_s"]:
+            if m["state"] != "injected" or m.get("turn_failed") or now() - m.get("injected_at", m["created"]) > task_window(m):
                 continue
             live.append(m)
         if best is None or m.get("injected_at", m["created"]) >= best.get("injected_at", best["created"]):
@@ -2317,6 +2317,11 @@ def current_task(me, task=None):
     if task is None and len({m["task"] for m in live}) > 1:
         die("two tasks are in flight (%s); say which one this belongs to with --task <id>" % ", ".join(sorted({m["task"] for m in live})), 4)
     return best
+
+
+def task_window(m) -> float:
+    """Seconds after its delivery that a task is still in flight: its own --deadline when longer than deliver_deadline_s."""
+    return max(float(cfg()["deliver_deadline_s"]), float(m.get("deadline_s") or 0))
 
 
 def fresh_target(to):
@@ -2722,7 +2727,8 @@ def pump_inner():
                     for m in dead:
                         if try_failover(m, "died") or fail_last_attempt(m, "died"):
                             continue  # B2: re-run recorded (the start step tells the sender), or no attempt left
-                        notify(m["from"], m["task"], "%s died while handling task %s; summon it again to resend (marked possible duplicate)" % (rec["name"], m["task"]), outcome="failed")
+                        notify(m["from"], m["task"], "%s died while handling task %s; summon it again to resend (marked possible duplicate); else it ends at its deadline" % (
+                            rec["name"], m["task"]), progress=True)  # not final: the task stays open and is resent on the next start
                     drop_queued_of_dead(rec)
                     continue
                 st = st_get(s)
@@ -3223,9 +3229,9 @@ class Bridge:
         why = re.search(r"pros-deny: ([^\"\\]+)", text)
         msg = "%s: a %s call was denied (%s). Protected paths stay denied in every mode; pros unblock cannot open them." % (name, tool, why.group(1) if why else "protected path")
         to = self.rec.get("summoner") or "user"
-        notify(to, st.get("task") or "-", msg)
+        notify(to, st.get("task") or "-", msg, progress=True)  # the task goes on: a denial never ends a wait
         if to != "user":
-            notify("user", st.get("task") or "-", msg)
+            notify("user", st.get("task") or "-", msg, progress=True)
 
     def deliver(self):
         try:
@@ -3419,7 +3425,7 @@ def auto_reply(s, final, transcript=None):
             return
         me = rec["name"]
         live = [m for m in all_msgs() if m["to"] == me and m["kind"] == "task" and m["state"] == "injected" and not m.get("turn_failed")
-                and now() - m.get("injected_at", m["created"]) <= cfg()["deliver_deadline_s"]]
+                and now() - m.get("injected_at", m["created"]) <= task_window(m)]
         if len({m["task"] for m in live}) != 1:
             return  # none, or several in flight: only an explicit `pros reply <task>` can say which one
         orig = live[-1]
@@ -5025,6 +5031,10 @@ def resend_unanswered(rec):
             save_msg(m)
             continue
         n = int(m.get("resends", 0))
+        if m.get("overdue"):  # its final note (timeout) already went out: close it quietly, never a second final note
+            m["state"], m["fail_reason"] = "failed", "not resent: its deadline passed"
+            save_msg(m)
+            continue
         why = "its deadline passed" if now() > m["deadline"] else ("already resent %d of max_resends %d" % (n, cap) if n >= cap else "")
         if why:
             m["state"], m["fail_reason"] = "failed", "not resent: " + why
@@ -5229,15 +5239,16 @@ def describe_target(task):
 
 
 def final_state(code, r, task) -> tuple:
-    """(done | failed | timeout | dropped, reason): one final word for the caller of ask / wait."""
+    """(done | failed | timeout | dropped | open, reason) for the caller of ask / wait.  Only a closed task gets a final word;
+    "open" = the wait ended while the task lives on (a late answer or one final note still comes)."""
     if code == 0 and r:
         return "done", "%s answered" % r["from"]
     if r:
         line = next((x.strip() for x in r["body"].splitlines() if x.strip()), "")
         return r.get("outcome") or ("timeout" if line.startswith("timeout:") else "failed"), line[:300]
     if code == 5:
-        return "failed", "target unusable: %s" % describe_target(task)
-    return "timeout", "your wait ended; the task is still open, a late answer still arrives: pros wait %s" % task
+        return "open", "target unusable: %s; the task ends by its deadline: pros wait %s" % (describe_target(task), task)
+    return "open", "your wait ended; the task is still open, a late answer still arrives: pros wait %s" % task
 
 
 def finish_wait(code, r, task):
