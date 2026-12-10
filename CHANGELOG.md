@@ -10,6 +10,9 @@
   `outcome`, and `ask`/`wait` print `final: done|failed|timeout|dropped|open (reason)`. Deadline-extension, tool-denial and
   "died, summon to resend" notes no longer end a wait as if the task failed (the task lives on). A task's own `--deadline`
   also sets how long its final message is taken as the reply. Tests: `tests/test_stuck_wait.py`, `tests/test_v070.py`.
+- Card 1732: `pros summon NAME --fresh` or `--harness X` on a session that is still alive printed `ready ... reused=yes` and
+  exit 0, so the caller thought a new session or another harness was running. It now fails with exit 5 and names
+  `pros stop NAME`. A plain summon, or the same harness, still reuses the live session. Tests: `tests/test_summon_live_flags.py`.
 - Speed: every command read every stored message 4 to 7 times, and a waiting `pros ask` did so again at every look, so a reply
   took seconds once thousands of messages were kept. A file is now read again only when it changed; a private cache
   (`run/msgs-cache.json`, 0600) is never the truth, and holds no deleted or pruned message. Tests: `tests/test_msg_scan.py`.

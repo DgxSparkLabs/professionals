@@ -4860,6 +4860,14 @@ def adopt_rec(name, s, e, scope, project, workdir):
     return rec
 
 
+def refuse_live_override(name, s, rec, fresh, harness, hname):
+    """A live session is reused as it is; --fresh or a different --harness cannot be honoured, so say so instead of reporting ready."""
+    live_h = rec.get("harness", "claude")
+    if fresh or (harness and live_h != hname):
+        ask = "--fresh" if fresh else "--harness %s" % hname
+        die("%s is running on %s (session %s); %s needs it stopped first: pros stop %s" % (name, live_h, s, ask, name), 5)
+
+
 def summon(name, scope, mode, model, allow_tools=False, fresh=False, fork=False, session=None, harness=None, thinking=None):
     check_name(name)
     c = cfg()
@@ -4910,6 +4918,7 @@ def summon(name, scope, mode, model, allow_tools=False, fresh=False, fork=False,
     with lock(s, c["ready_timeout_s"] + 30):  # one lock per entry covers decide -> record -> spawn (R-V2-4)
         rec = get_rec(s)
         if rec and is_alive(rec):
+            refuse_live_override(name, s, rec, fresh, harness, hname)
             state, _ = live_state(rec)
             note = ""
             if rec.get("persona_hash") and persona and rec["persona_hash"] != sha(persona["skill"]):
@@ -4922,6 +4931,7 @@ def summon(name, scope, mode, model, allow_tools=False, fresh=False, fork=False,
             rec = adopt_rec(name, s, e, scope, project, workdir)
             if not rec:
                 die("%s: tmux session %s is alive but pros has no record of it; attach (pros attach %s) or close it (tmux -L %s kill-session -t %s), then summon" % (name, s, name, sock(), s), 5)
+            refuse_live_override(name, s, rec, fresh, harness, hname)
             print("ready: %s session=%s scope=%s dir=%s reused=yes adopted=yes" % (name, s, scope, rec["workdir"]))
             return 0
         if rec:
