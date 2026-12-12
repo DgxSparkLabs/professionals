@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: the Pi deny guard now resolves a tool's `path` or `file_path` against the folder (collapses `./` and `../`, follows symlinks) and compares it with the resolved deny entries. A folder's relative deny entry such as `secret.txt` was guarded only by its absolute spelling, so a relative read passed.
 - Stuck waits (map: `docs/stuck_wait_map.md`): a Pi turn that ends with an error and no text now fails its task at once and tells
   the sender with the error text (before: the caller waited for the deadline note); with `--fallback` the task re-runs there. The
   queued, never delivered tasks of a dead session are re-run (failover) or dropped with a note, not left to their deadline. A

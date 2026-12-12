@@ -1350,7 +1350,8 @@ def protected_hit(text, e=None) -> str:
     t = str(text or "")
     if not t:
         return ""
-    for p in protected_paths(e):
+    rels = [x for x in (e or {}).get("deny_paths", []) if e.get("kind") == "folder" and not x.startswith(("~", "/", "$"))]
+    for p in protected_paths(e) + rels:
         full = os.path.expanduser(p)
         home = str(Path.home())
         forms = {p, full, full.replace(home, "~", 1) if full.startswith(home) else full, full.replace(home, "$HOME", 1) if full.startswith(home) else full}
@@ -2963,11 +2964,31 @@ def reap() -> list:
 GUARD_JS = """// Written by pros for one session. Pi's own tools may not touch the protected paths (credentials, deny_paths, pros state).
 const ABS = %s;
 const REL = %s;
+const CWD = %s;
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+const real = (p) => {
+  let cur = path.resolve(p), tail = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...tail); } catch (e) {
+      const up = path.dirname(cur);
+      if (up === cur) return path.join(cur, ...tail);
+      tail.unshift(path.basename(cur)); cur = up;
+    }
+  }
+};
+const norm = (p) => real(path.resolve(CWD || process.cwd(), p === "~" ? os.homedir() : p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p));
+const inside = (t, p) => t === p || t.startsWith(p + path.sep);
 const esc = (s) => s.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&");
 export default function (pi) {
   pi.on("tool_call", async (event) => {
     const blob = JSON.stringify(event.input || {});
     let hit = ABS.find((p) => blob.includes(p));
+    if (!hit) for (const k of ["path", "file_path"]) {
+      const v = (event.input || {})[k];
+      if (typeof v === "string" && v) { const t = norm(v); hit = ABS.find((p) => p.startsWith("/") && inside(t, real(p))); if (hit) break; }
+    }
     if (!hit) hit = REL.find((p) => new RegExp("(^|[\\\\s/(=\\"'])" + esc(p) + "($|[\\\\s/)\\"'*])").test(blob));
     if (hit) return { block: true, reason: "pros-deny: " + event.toolName + " touches the protected path " + hit + " (no mode and no pros unblock opens it)" };
   });
@@ -2984,6 +3005,8 @@ def guard_forms(e) -> tuple:
             continue
         full = os.path.expanduser(p)
         ab += [full] + ([full.replace(home, "~", 1), full.replace(home, "$HOME", 1)] if full.startswith(home + os.sep) or full == home else [])
+    if e and e.get("kind") == "folder":
+        rel += [x for x in e.get("deny_paths", []) if not x.startswith(("~", "/", "$"))]  # a command may name it relatively
     return sorted(set(ab)), sorted(set(rel))
 
 
@@ -2991,7 +3014,8 @@ def write_guard(s, e) -> Path:
     ab, rel = guard_forms(e)
     path = run_dir("bridge", s + ".guard.mjs")
     ensure_private(path.parent)
-    path.write_text(GUARD_JS % (json.dumps(ab), json.dumps(rel)), encoding="utf-8")
+    work = str(e["path"]) if e and e.get("kind") == "folder" else ""
+    path.write_text(GUARD_JS % (json.dumps(ab), json.dumps(rel), json.dumps(work)), encoding="utf-8")
     return path
 
 

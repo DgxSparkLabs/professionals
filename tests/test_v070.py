@@ -272,6 +272,40 @@ console.log(JSON.stringify(out));
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), [False, True, False, True, True])
 
+    @unittest.skipUnless(shutil.which("node") or os.path.exists(os.path.expanduser("~/.local/node/bin/node")), "node not installed")
+    def test_folder_deny_relative_spellings(self):
+        node = shutil.which("node") or os.path.expanduser("~/.local/node/bin/node")
+        mod = load_pros(self.home)
+        folder = os.path.join(self.tmp, "proj")
+        os.makedirs(os.path.join(folder, "sub"))
+        for name in ("secret.txt", "ok.txt"):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write("x")
+        os.symlink(os.path.join(folder, "secret.txt"), os.path.join(folder, "link.txt"))
+        entry = {"kind": "folder", "path": folder, "deny_paths": ["secret.txt"]}
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = self.fakehome
+        try:
+            path = mod.write_guard("pro-rel", entry)
+        finally:
+            os.environ["HOME"] = old
+        inputs = [{"path": "secret.txt"}, {"path": "./secret.txt"}, {"path": "sub/../secret.txt"}, {"path": os.path.join(folder, "secret.txt")},
+                  {"path": "link.txt"}, {"file_path": "./sub/../secret.txt"}, {"command": "cat secret.txt"}, {"path": "ok.txt"}, {"path": "sub/new.txt"}, {"command": "cat ok.txt"}]
+        test = os.path.join(self.tmp, "t2.mjs")
+        with open(test, "w") as f:
+            f.write("""import g from %s;
+let h; g({on: (n, f) => { h = f; }});
+const out = [];
+for (const inp of %s) { const r = await h({toolName: "read", input: inp}); out.push(r ? r.block : false); }
+console.log(JSON.stringify(out));
+""" % (json.dumps("file://" + str(path)), json.dumps(inputs)))
+        r = subprocess.run([node, test], capture_output=True, text=True, timeout=30, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), [True] * 7 + [False] * 3)
+        self.assertEqual(mod.protected_hit("cat secret.txt", entry), "secret.txt")
+        self.assertIn("secret.txt", mod.protected_hit("secret.txt", entry))
+        self.assertEqual(mod.protected_hit("cat ok.txt", entry), "")
+
 
 class Evaluations(PiCase):
     def test_caller_evaluates_and_anyone_reads(self):
