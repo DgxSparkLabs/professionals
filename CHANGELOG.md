@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: a queued task now has a maximum queue age, `queue_max_age_s` in `config.json` (default 21600, six hours; 0 turns it off). A task
+  still queued that long after it was created fails with "queued too long, never delivered", and its sender gets a "dropped" note.
+  Without this, an order left in a queue for days could be delivered into a new, unrelated session. A task past its deadline but under
+  the max age still stays queued with the one "not delivered yet" note, and a `--fallback` task still re-runs on its fallback. A
+  restarted session drops over-age queued tasks instead of adopting them. Tests: `tests/test_stuck_wait.py`.
 - Fix: a task's deadline now starts when the task is delivered to the seat, not when it was queued. Before, a task queued behind a
   long turn could pass its deadline while it waited and was dropped, so the sender thought it was being worked. Now a queued task
   never expires for waiting. When its original deadline passes, the sender gets one progress note ("not delivered yet"), and
