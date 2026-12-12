@@ -5662,7 +5662,8 @@ def cmd_withdraw(a):
                     with contextlib.suppress(OSError):
                         os.unlink(f)
                 audit_msg_failed(m, "withdrawn")
-                notify(m["from"], m["task"], "dropped: task %s to %s was withdrawn before it was delivered" % (m["task"], m["to"]), outcome="dropped")
+                if m["from"] != me:  # the sender who withdraws knows; a note into its session could be pasted as a new turn
+                    notify(m["from"], m["task"], "dropped: task %s to %s was withdrawn before it was delivered" % (m["task"], m["to"]), outcome="dropped")
                 taken.append(m)
     if taken:
         print("withdrawn %s" % a.task)

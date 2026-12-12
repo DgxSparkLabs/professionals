@@ -33,6 +33,13 @@ class WithdrawCase(ProTestCase):
         self.assertEqual(m["state"], "failed")
         self.assertIn("withdrawn", m["fail_reason"])
         self.assertFalse(any(f.endswith(m["id"]) for f in self.queued_files()))
+        # the sender withdrew it itself: no note is posted to its own session or inbox
+        self.assertEqual([n for n in self.msgs() if n["task"] == "t-queued" and n["kind"] == "note"], [])
+
+    def test_a_professional_cannot_withdraw_the_users_task(self):
+        self.busy_then_queued()
+        r = self.pro("withdraw", "t-queued", env={"PRO_SELF": "alpha"})
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)  # a professional may not withdraw another's task
 
     def test_delivered_task_runs_on_and_the_session_stays(self):
         self.busy_then_queued()
