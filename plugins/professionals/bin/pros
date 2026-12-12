@@ -5637,6 +5637,43 @@ def adhoc_rows() -> list:
     return rows
 
 
+def cmd_withdraw(a):
+    """Take back a task the caller no longer wants.  Queued, never delivered: removed from the queue (exit 0).  Already in its
+    turn: the session is left alone and the answer says "runs on" (exit 0).  Unknown or finished: exit 1.  Never waits on a busy session."""
+    ms = [m for m in all_msgs() if m["task"] == a.task and m["kind"] == "task"]
+    me = self_name()
+    if not ms:
+        die("no task %s" % a.task, 1)
+    if is_pro() and any(m["from"] != me for m in ms):
+        die("only the sender (%s) or the user may withdraw task %s" % (ms[0]["from"], a.task), 4)
+    taken, running = [], False
+    for m in ms:
+        if m["state"] not in ("queued", "injected"):
+            continue
+        with contextlib.suppress(Fail), lock("withdraw-" + m["id"], 3):
+            m = get_msg(m["id"]) or m
+            if m["state"] == "injected":
+                running = True
+            elif m["state"] == "queued":
+                m["state"], m["fail_reason"] = "failed", "withdrawn by sender"
+                save_msg(m)
+                qd = queue_dir(m["session"]) if m.get("session") else None
+                for f in qd.glob("*-" + m["id"]) if qd and qd.is_dir() else []:
+                    with contextlib.suppress(OSError):
+                        os.unlink(f)
+                audit_msg_failed(m, "withdrawn")
+                if m["from"] != me:  # the sender who withdraws knows; a note into its session could be pasted as a new turn
+                    notify(m["from"], m["task"], "dropped: task %s to %s was withdrawn before it was delivered" % (m["task"], m["to"]), outcome="dropped")
+                taken.append(m)
+    if taken:
+        print("withdrawn %s" % a.task)
+    elif running:
+        print("task %s runs on: %s already has it; its turn is not stopped" % (a.task, ms[-1]["to"]))
+    else:
+        die("task %s is already finished (%s)" % (a.task, ms[-1]["state"]), 1)
+    return 0
+
+
 def cmd_stop(a):
     if not a.all and not a.name:
         die("usage: pros stop <name> | --all", 2)
@@ -6245,6 +6282,8 @@ def build_parser():
     sp = add("wait", cmd_wait)
     sp.add_argument("task")
     sp.add_argument("--timeout", type=float, default=90)
+    sp = add("withdraw", cmd_withdraw, help="take back a task: removed if still queued, left running if already delivered")
+    sp.add_argument("task")
     sp = add("stop", cmd_stop)
     sp.add_argument("name", nargs="?")
     sp.add_argument("--all", action="store_true")
