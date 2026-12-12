@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: a task's deadline now starts when the task is delivered to the seat, not when it was queued. Before, a task queued behind a
+  long turn could pass its deadline while it waited and was dropped, so the sender thought it was being worked. Now a queued task
+  never expires for waiting. When its original deadline passes, the sender gets one progress note ("not delivered yet"), and
+  `pros msgs` keeps showing it as `queued`. A task with `--fallback` still re-runs on the fallback at the deadline. A restarted
+  session takes over queued tasks of any age. Tests: `tests/test_stuck_wait.py`.
 - Fix: the Pi deny guard now resolves a tool's `path` or `file_path` against the folder (collapses `./` and `../`, follows symlinks) and compares it with the resolved deny entries. A folder's relative deny entry such as `secret.txt` was guarded only by its absolute spelling, so a relative read passed.
 - Stuck waits (map: `docs/stuck_wait_map.md`): a Pi turn that ends with an error and no text now fails its task at once and tells
   the sender with the error text (before: the caller waited for the deadline note); with `--fallback` the task re-runs there. The

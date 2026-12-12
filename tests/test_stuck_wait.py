@@ -154,15 +154,14 @@ class Restart(StuckCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("second", r.stdout)
 
-    def test_restart_drops_an_orphaned_task_past_its_deadline(self):
+    def test_restart_delivers_an_orphaned_task_past_its_old_deadline(self):
         self.busy_then_queued()
         self.orphan("t-queued", deadline_past=True)
         self.ok("stop", "alpha")
         self.summon("alpha")
-        self.assertEqual(self.task_msg("t-queued")[0]["state"], "failed")
-        n = self.notes("t-queued")
-        self.assertEqual(n[-1]["outcome"], "dropped")
-        self.assertIn("restarted", n[-1]["body"])
+        r = self.pro("wait", "t-queued", "--timeout", "40")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("second", r.stdout)
 
 
 class DeadlineAndQueue(StuckCase):
@@ -195,15 +194,24 @@ class DeadlineAndQueue(StuckCase):
         self.assertIn("final: open", r.stderr)
         self.assertIn("still open", r.stderr)
 
-    def test_queued_task_past_a_short_deadline_is_dropped(self):
-        self.busy_then_queued()
+    def test_queued_task_past_a_short_deadline_stays_queued_and_is_delivered(self):
+        """The deadline counts from delivery: a task waiting behind a long turn is not expired for waiting."""
+        self.summon("alpha")
+        self.ok("send", "alpha", "SLEEP 8\nNOREPLY", "--task", "t-busy")
+        self.wait_until(lambda: self.task_msg("t-busy")[0]["state"] == "injected", 20, "busy task injected")
         self.ok("send", "alpha", "ECHO late", "--task", "t-l", "--deadline", "2")
-        time.sleep(3)
+        time.sleep(3)  # past the old deadline, still behind the long turn
         self.ok("pump")
-        self.assertEqual(self.task_msg("t-l")[0]["state"], "failed")
-        r = self.pro("wait", "t-l", "--timeout", "5")
-        self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
-        self.assertIn("final: dropped", r.stderr)
+        m = self.task_msg("t-l")[0]
+        self.assertEqual(m["state"], "queued", m)
+        self.assertFalse(m.get("overdue"))
+        progress = [n for n in self.msgs() if n["task"] == "t-l" and n["kind"] == "note" and n.get("progress")]
+        self.assertTrue(progress and "not delivered yet" in progress[-1]["body"], progress)
+        self.assertEqual([n for n in self.notes("t-l")], [])  # no final note: nothing was dropped
+        r = self.pro("wait", "t-l", "--timeout", "40")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        m = self.task_msg("t-l")[0]
+        self.assertGreater(m["deadline"], m["injected_at"])  # the clock started at delivery
 
     def test_full_queue_refuses_or_goes_to_the_fallback(self):
         self.config({"max_queue": 1})

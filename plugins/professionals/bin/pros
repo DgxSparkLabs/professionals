@@ -2114,6 +2114,8 @@ def mark_injected(m, via, s=None):
         return m
     m["state"] = "answered" if m["kind"] in ("reply", "note") else "injected"
     m["injected_at"], m["via"] = now(), via
+    if m["kind"] == "task" and m.get("deadline"):
+        m["deadline"] = now() + float(m.get("deadline_s") or cfg()["deliver_deadline_s"])  # the clock starts at delivery, not at queueing
     m["inj_n"] = int(m.get("inj_n", 0)) + 1
     save_msg(m)
     try:
@@ -2761,6 +2763,16 @@ def pump_inner():
     for m in all_msgs():
         if m["kind"] == "task" and m["state"] in ("queued", "injected") and now() > m["deadline"] and not m.get("overdue"):
             rec = find_session(m["to"])
+            if m["state"] == "queued":
+                # The deadline counts from delivery. A task still waiting in the queue never expires; its sender is told once.
+                if m.get("fallback") and deadline_failover(m, rec):
+                    continue
+                if not m.get("late_noted"):
+                    m["late_noted"] = True
+                    save_msg(m)
+                    notify(m["from"], m["task"], "task %s to %s is not delivered yet: %s is still busy or starting; it stays queued and its deadline starts when it is delivered" % (
+                        m["task"], m["to"], m["to"]), progress=True)
+                continue
             if m["state"] == "injected" and rec and extend_deadline(m, rec):
                 continue
             if deadline_failover(m, rec):
@@ -2825,19 +2837,13 @@ def drop_queued_of_dead(rec):
 def adopt_orphans(rec):
     """After a (re)start: queued tasks for this professional that sit in a queue no live session reads (a planned
     pro-NAME queue, a restart under another scope) move to this session's queue, so they are delivered, not lost.
-    One whose deadline passed is dropped with a note to its sender."""
+    A task's deadline starts at delivery, so a queued one is never dropped for age."""
     live = {r["session"] for r in sessions() if is_alive(r)}
     for m in all_msgs():
         if m["to"] != rec["name"] or m["kind"] != "task" or m["state"] != "queued" or m.get("session") in live:
             continue
         if rec.get("scope") == "project" and m.get("project") and rec.get("project") and m["project"] != rec["project"]:
             continue  # a task for another project's session is never handed to this one
-        if now() > m["deadline"]:
-            m["state"], m["fail_reason"] = "failed", "deadline passed before delivery"
-            save_msg(m)
-            audit_msg_failed(m, "deadline_before_delivery")
-            notify(m["from"], m["task"], "dropped: task %s to %s passed its deadline before %s restarted" % (m["task"], m["to"], m["to"]), outcome="dropped")
-            continue
         old = m.get("session")
         m["session"] = rec["session"]
         save_msg(m)
