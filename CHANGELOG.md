@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: `pros withdraw TASK` takes back a task the sender no longer wants. A task still queued is removed from the queue and failed with "withdrawn by sender" (the sender gets a "dropped" note); one already delivered runs on, and the session is not touched (`runs on`, exit 0); an unknown or finished task exits 1 with the reason. It never waits on a busy session. Tests: `tests/test_withdraw.py`.
 - Fix: a queued task now has a maximum queue age, `queue_max_age_s` in `config.json` (default 21600, six hours; 0 turns it off). A task
   still queued that long after it was created fails with "queued too long, never delivered", and its sender gets a "dropped" note.
   Without this, an order left in a queue for days could be delivered into a new, unrelated session. A task past its deadline but under

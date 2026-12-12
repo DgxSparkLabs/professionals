@@ -41,6 +41,7 @@ Do not summon for small things you can do well in a minute. Each professional is
 | `pros reply <task> <text>` or `pros reply <task> - <<'EOF'` | Answer a task by its id. Use the quoted heredoc form for any text with backticks, quotes, `$` or newlines: Claude Code denies those inline |
 | `pros ask <to> <text> [--wait 90] [--task ID] [--fallback name] [--deadline s]` | Send a task and wait up to 90 s for the answer; starts an allowlisted professional that is not running; the same `--task` id and text again returns the stored answer |
 | `pros wait <task> [--timeout 90]` | Keep waiting for an earlier ask; can be repeated; returns a late real reply in preference to the timeout notice |
+| `pros withdraw <task>` | Take back a task you sent and no longer want: removed if still queued (`withdrawn <task>`, exit 0); if the professional already has it, it runs on and its turn is not stopped (`runs on`, exit 0); unknown or finished task: exit 1 |
 | `pros stop <name>` or `pros stop --all` | Stop one professional or all of them |
 | `pros reap` | Stop idle professionals past the idle limit |
 | `pros attach <name>` | Print the tmux line to watch a professional live |
