@@ -163,6 +163,18 @@ class Restart(StuckCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("second", r.stdout)
 
+    def test_restart_drops_an_orphaned_task_past_the_max_age(self):
+        self.config({"queue_max_age_s": 3})
+        self.busy_then_queued()
+        self.orphan("t-queued")
+        time.sleep(4)
+        self.ok("stop", "alpha")
+        self.summon("alpha")
+        m = self.task_msg("t-queued")[0]
+        self.assertEqual(m["state"], "failed", m)
+        self.assertEqual(m["fail_reason"], "queued too long, never delivered")
+        self.assertEqual(self.notes("t-queued")[-1]["outcome"], "dropped")
+
 
 class DeadlineAndQueue(StuckCase):
     def test_deadline_flag_sets_the_task_deadline(self):
@@ -212,6 +224,35 @@ class DeadlineAndQueue(StuckCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         m = self.task_msg("t-l")[0]
         self.assertGreater(m["deadline"], m["injected_at"])  # the clock started at delivery
+
+    def test_queued_task_past_the_max_age_is_dropped_with_a_note(self):
+        self.config({"queue_max_age_s": 3})
+        self.summon("alpha")
+        self.ok("send", "alpha", "SLEEP 30\nNOREPLY", "--task", "t-busy")
+        self.wait_until(lambda: self.task_msg("t-busy")[0]["state"] == "injected", 20, "busy task injected")
+        self.ok("send", "alpha", "ECHO stale", "--task", "t-old", "--deadline", "1")
+        time.sleep(5)
+        self.ok("pump")
+        m = self.task_msg("t-old")[0]
+        self.assertEqual(m["state"], "failed", m)
+        self.assertEqual(m["fail_reason"], "queued too long, never delivered")
+        n = self.notes("t-old")
+        self.assertEqual(n[-1]["outcome"], "dropped")
+        self.assertIn("never delivered", n[-1]["body"])
+
+    def test_queued_task_past_its_deadline_but_under_the_max_age_stays_queued(self):
+        self.config({"queue_max_age_s": 600})
+        self.summon("alpha")
+        self.ok("send", "alpha", "SLEEP 8\nNOREPLY", "--task", "t-busy")
+        self.wait_until(lambda: self.task_msg("t-busy")[0]["state"] == "injected", 20, "busy task injected")
+        self.ok("send", "alpha", "ECHO young", "--task", "t-y", "--deadline", "2")
+        time.sleep(3)
+        self.ok("pump")
+        m = self.task_msg("t-y")[0]
+        self.assertEqual(m["state"], "queued", m)
+        progress = [x for x in self.msgs() if x["task"] == "t-y" and x["kind"] == "note" and x.get("progress")]
+        self.assertTrue(progress and "not delivered yet" in progress[-1]["body"], progress)
+        self.assertEqual(self.notes("t-y"), [])
 
     def test_full_queue_refuses_or_goes_to_the_fallback(self):
         self.config({"max_queue": 1})

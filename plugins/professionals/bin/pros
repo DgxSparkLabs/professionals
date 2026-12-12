@@ -66,6 +66,7 @@ DEFAULTS = {
     "task_msg_cap": 20, "max_blocks": 10, "ready_timeout_s": 60, "ack_timeout_s": 15,
     "max_ask_wait_s": 100, "auto_reply": True, "delivering_recover_s": 30, "pump_interval_s": 5, "trusted_marketplaces": [], "deny_paths": [], "sandbox": "auto",
     "publish_guard": "", "resume_max_days": 14, "max_resends": 1, "max_attempts": 2, "deadline_extend_max_s": 7200,
+    "queue_max_age_s": 21600,  # a task still queued this long after it was created is dropped, so a stale order never lands in a new session (0: no limit)
     "wake_on_send": True, "failover": True, "msg_retention_days": 30,
     "max_queue": 0,  # a task to a professional with this many queued tasks goes to --fallback or is refused (0: no limit)
     "auto_unblock": True,  # a denial that no deny rule caused is unblocked by pros itself (entry auto_unblock: false turns it off)
@@ -2761,6 +2762,8 @@ def pump_inner():
             except Fail:
                 pass
     for m in all_msgs():
+        if m["kind"] == "task" and m["state"] == "queued" and drop_if_too_old(m):
+            continue
         if m["kind"] == "task" and m["state"] in ("queued", "injected") and now() > m["deadline"] and not m.get("overdue"):
             rec = find_session(m["to"])
             if m["state"] == "queued":
@@ -2812,6 +2815,24 @@ def pump_inner():
             prune_msgs()
 
 
+def drop_if_too_old(m) -> bool:
+    """A task still queued longer than queue_max_age_s after it was created is failed with a "dropped" note to its sender,
+    so an old order is never delivered into an unrelated session.  A --fallback order is re-run on its fallback first."""
+    limit = float(cfg().get("queue_max_age_s") or 0)
+    if limit <= 0 or now() - float(m.get("created", now())) <= limit:
+        return False
+    if m.get("fallback") and deadline_failover(m, find_session(m["to"])):
+        return True
+    m = get_msg(m["id"]) or m
+    if m["state"] != "queued":
+        return True
+    m["state"], m["fail_reason"] = "failed", "queued too long, never delivered"
+    save_msg(m)
+    audit_msg_failed(m, "queued_too_long")
+    notify(m["from"], m["task"], "dropped: task %s to %s was queued for over %d s and never delivered; ask again" % (m["task"], m["to"], int(limit)), outcome="dropped")
+    return True
+
+
 def drop_queued_of_dead(rec):
     """A dead session's queued, never delivered tasks are not left to their deadline: each is re-run (failover, which
     uses --fallback) or failed with a "dropped" note to its sender.  None is dropped while another live session of the
@@ -2837,13 +2858,15 @@ def drop_queued_of_dead(rec):
 def adopt_orphans(rec):
     """After a (re)start: queued tasks for this professional that sit in a queue no live session reads (a planned
     pro-NAME queue, a restart under another scope) move to this session's queue, so they are delivered, not lost.
-    A task's deadline starts at delivery, so a queued one is never dropped for age."""
+    A task's deadline starts at delivery; one queued longer than queue_max_age_s is dropped instead."""
     live = {r["session"] for r in sessions() if is_alive(r)}
     for m in all_msgs():
         if m["to"] != rec["name"] or m["kind"] != "task" or m["state"] != "queued" or m.get("session") in live:
             continue
         if rec.get("scope") == "project" and m.get("project") and rec.get("project") and m["project"] != rec["project"]:
             continue  # a task for another project's session is never handed to this one
+        if drop_if_too_old(m):
+            continue
         old = m.get("session")
         m["session"] = rec["session"]
         save_msg(m)
