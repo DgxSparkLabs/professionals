@@ -126,7 +126,7 @@ sources: tmux pane text (`classify_pane`), hook-written `state/<s>.json`, and `c
 | Busy with no activity > `stuck_min` (10) | `stuck` | waiter sees `stuck`, exit 5 | Summoner notified once per state (`alerted`). Human: `pros attach`. |
 | Trust / permission dialog | pane text; Notification hook | cannot take input | Trust dialog auto-answered by keys only if workdir has `.pro-owned`; else summon fails and says so. Permission dialog: notify summoner; `wait_for` gives up after 20 s. |
 | Usage limit | `LIMIT_RE` on pane | target unusable | Waiter exit 5; summoner notified. |
-| Message deadline passed | `pump` scans tasks | queued -> `failed`; injected -> `overdue` | Sender gets a "timeout" note. Deadline only covers tasks, not replies (reply deadline 3600 s is not enforced **[unverified: no reader found]**). |
+| Message deadline passed | `pump` scans tasks | queued -> stays queued, sender gets one "not delivered yet" note (the deadline starts at delivery); injected -> `overdue` | Sender gets a "timeout" note. Deadline only covers tasks, not replies (reply deadline 3600 s is not enforced **[unverified: no reader found]**). |
 | Lock busy | `Fail(5)` | op skipped | Hooks fall back to `idle`; `pump` skips that session and retries later. |
 | Idle > `idle_reap_min` (30) | `reap()` (run at most every 60 s from `pump`) | session killed | Queue empty and re-checked before kill; queued msgs of a stopped session are failed and the senders notified. |
 | Asker gone when reply is made | `find_session` empty | reply stored, not pushed | Prints "stored"; `wait`/`read` still finds it. |
