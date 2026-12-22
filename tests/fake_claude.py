@@ -17,7 +17,9 @@ and obeys commands found in the message body, one per line:
 A typed prompt `RUN <pros args>` runs pros with those args (a plain session joining the bus: RUN join lead).
 Env switches: FAKE_REWAKE=1 emulate the asyncRewake Stop hook of hooks.json (`pros hook listen` in the background; exit 2 wakes
 the session with its stderr, without a prompt hook), FAKE_TRUST=1 trust dialog first, FAKE_IMPORTS=1 external-imports dialog, FAKE_FAIL=1 exit at once,
-FAKE_LIMIT=1 usage-limit banner, FAKE_NOHOOKS=1 never call hooks, FAKE_IGNORE_ENTER=n|all swallow the first n (or every) Enter.
+FAKE_LIMIT=1 usage-limit banner, FAKE_CTX_FULL=1 (or a file $FAKE_DIR/<session>.fillctx) the context-limit notice and a refusal of everything but /compact
+(logs COMPACT <text> on /compact, CTXREJECT <text> on any other input; FAKE_CTX_COMPACT_S=n how long a compaction runs, FAKE_CTX_COMPACT_FAIL=1 the notice
+stays after it, FAKE_CTX_SELF=n the session compacts itself after n seconds, as a self-compact plugin would; every other typed text logs TYPED <text>), FAKE_NOHOOKS=1 never call hooks, FAKE_IGNORE_ENTER=n|all swallow the first n (or every) Enter.
 Logs go to $FAKE_DIR/<session>.log: START, ACT <id> [dup], MIDTURN <text>.
 """
 import json
@@ -30,6 +32,7 @@ import time
 import threading
 import tty
 
+CTX_NOTICE = "Context limit reached \u00b7 /compact to continue"  # wording from the Claude Code binary; the layout around it is assumed
 FAKE_DIR = os.environ.get("FAKE_DIR", "/tmp")
 PRO = os.environ.get("FAKE_PRO", "pros")
 ARGV = sys.argv[1:]
@@ -128,6 +131,8 @@ class Session:
         lines = self.out[-8:]
         if extra:
             lines.append(extra)
+        if getattr(self, "full", False):
+            lines.append(CTX_NOTICE)  # assumed layout: the harness's own notice on a line of its own above the input box
         w += "\n".join(lines) + "\n"
         w += "-" * 60 + " %s\n" % self.name
         w += "\x1b[39m❯\xa0%s\n" % self.buf
@@ -210,15 +215,59 @@ class Session:
                 time.sleep(3600)
             self.hook("sessionstart", {})
             self.status("idle")
+            self.full, self.self_at = bool(os.environ.get("FAKE_CTX_FULL")), None
+            if self.full:
+                self.self_at = time.time() + float(os.environ.get("FAKE_CTX_SELF", "0") or 0) if os.environ.get("FAKE_CTX_SELF") else None
             self.draw()
             while True:
+                self.ctx_tick()
                 for text in self.read_input(0.5):
                     if isinstance(text, tuple):
                         self.turn(text[1], False, rewake=True)
+                    elif self.full:
+                        self.full_input(text)
                     else:
+                        if "[pro-msg" not in text and not text.startswith("RUN "):
+                            self.log("TYPED " + text.splitlines()[0][:80])
                         self.turn(text, False)
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+    def ctx_tick(self):
+        """Context-limit emulation: a trigger file fills the context; a self-compacting session empties it on its own."""
+        trig = os.path.join(FAKE_DIR, self.name + ".fillctx")
+        if not self.full and os.path.exists(trig):
+            os.unlink(trig)
+            self.full = True
+            self.self_at = time.time() + float(os.environ["FAKE_CTX_SELF"]) if os.environ.get("FAKE_CTX_SELF") else None
+            self.draw()
+        if self.full and self.self_at is not None and time.time() >= self.self_at:
+            self.self_at = None
+            self.log("SELFCOMPACT")
+            self.compact()
+
+    def compact(self):
+        self.working = True
+        self.status("busy")
+        self.draw("Compacting conversation\u2026")
+        end = time.time() + float(os.environ.get("FAKE_CTX_COMPACT_S", "2"))
+        while time.time() < end:
+            self.read_input(0.2)  # keys typed meanwhile are dropped
+        self.working = False
+        self.status("idle")
+        if os.environ.get("FAKE_CTX_COMPACT_FAIL"):
+            self.draw("Error during compaction")
+        else:
+            self.full = False
+            self.draw()
+
+    def full_input(self, text):
+        if text.startswith("/compact"):
+            self.log("COMPACT " + text[:80])
+            self.compact()
+        else:
+            self.log("CTXREJECT " + text.splitlines()[0][:80])
+            self.draw()
 
     def imports(self):
         pointer = 0  # starts on "No" (first option), like the real dialog

@@ -116,7 +116,7 @@ Notes: `ask` clamps to 100 s (`max_ask_wait_s`). Professionals are told to prefe
 
 ## 5. States and recovery
 
-`live_state` (:497) -> `starting | idle | busy | stuck | dialog | limit | gone`, from three
+`live_state` (:497) -> `starting | idle | busy | stuck | dialog | limit | ctxfull | gone`, from three
 sources: tmux pane text (`classify_pane`), hook-written `state/<s>.json`, and `claude agents --json`
 (tie-breaker only, 8 s timeout).
 
@@ -126,6 +126,7 @@ sources: tmux pane text (`classify_pane`), hook-written `state/<s>.json`, and `c
 | Busy with no activity > `stuck_min` (10) | `stuck` | waiter sees `stuck`, exit 5 | Summoner notified once per state (`alerted`). Human: `pros attach`. |
 | Trust / permission dialog | pane text; Notification hook | cannot take input | Trust dialog auto-answered by keys only if workdir has `.pro-owned`; else summon fails and says so. Permission dialog: notify summoner; `wait_for` gives up after 20 s. |
 | Usage limit | `LIMIT_RE` on pane | target unusable | Waiter exit 5; summoner notified. |
+| Context limit (auto-compact off) | pane line `Context limit reached · /compact to continue` (from the Claude Code binary: `ctx_notice`; the same words in agent text, a quote or the input box do not match; the surrounding layout is assumed, not captured) | `ctxfull`: no message is typed or claimed by the Stop hook; `team` red "blocked: context full, being compacted" | The pump types `/compact <ctx_keep>` after `ctx_settle_s`/`ctx_quiet_s` (a session that compacts itself first is left alone), then `ctx_resume` if a task is open, then delivers the queue. Phase in `state/<s>.json` `ctx` (seen, compacting, failed): one attempt, no retry. No start in `ctx_start_s` or no end in `ctx_compact_timeout_s`: "compaction failed, needs a person (pros attach NAME)", summoner noted once, `wait` exit 5. While pros compacts, `wait` says so (exit 3 at its timeout). |
 | Message deadline passed | `pump` scans tasks | queued -> stays queued, sender gets one "not delivered yet" note (the deadline starts at delivery); injected -> `overdue` | Sender gets a "timeout" note. Deadline only covers tasks, not replies (reply deadline 3600 s is not enforced **[unverified: no reader found]**). |
 | Lock busy | `Fail(5)` | op skipped | Hooks fall back to `idle`; `pump` skips that session and retries later. |
 | Idle > `idle_reap_min` (30) | `reap()` (run at most every 60 s from `pump`) | session killed | Queue empty and re-checked before kill; queued msgs of a stopped session are failed and the senders notified. |

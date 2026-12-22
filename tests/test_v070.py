@@ -100,6 +100,8 @@ class EntryFields(PiCase):
 
 class PiSession(PiCase):
     def test_summon_argv_and_ready(self):
+        # a cursor/ model asks for the provider's own agent to sandbox; whether one is on the caller's PATH must not matter here
+        self.config({"harnesses": {"pi": {"bin": "%s %s" % (sys.executable, FAKE_PI), "path_add": [], "tool_sandbox": {}}}})
         self.add_pi("piw", "--model", "cursor/cursor-grok-4.6-medium", "--thinking", "medium")
         r = self.summon("piw")
         self.assertIn("pro-piw", r.stdout)
