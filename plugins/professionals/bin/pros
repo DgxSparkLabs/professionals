@@ -1132,22 +1132,28 @@ def input_line_state(raw: str) -> str:
 
 
 CTX_NOTICE_RE = re.compile(r"^Context limit reached\s*[\u00b7|:-]\s*/compact\b[^`\"'\u2018-\u201d]*$")
+CTX_DONE_RE = re.compile(r"^\u23bf\s*Compacted\b")
 CTX_MARKS = "\u23bf\u26a0\u2717\u2718!*"
 
 
 def ctx_notice(lines) -> bool:
     """True when a line is Claude Code's own 'Context limit reached' notice (shown when auto-compact is off), not the same words
     in an agent's text or in the input box: the line starts with the notice (or a result mark before it), so a bullet (a quoted
-    line starts with a bullet, quote, backtick, prompt or box glyph), a line indented under a bullet, or a typed draft never matches."""
+    line starts with a bullet, quote, backtick, prompt or box glyph), a line indented under a bullet, or a typed draft never matches.
+    An answered notice stays on screen: a "Compacted" result or a new bullet of the agent below it makes it history."""
+    full = False
     for ln in lines:
         body = ln.strip()
+        if ln.startswith("\u25cf") or CTX_DONE_RE.match(body):
+            full = False
+            continue
         if body[:1] and body[0] in CTX_MARKS:
             body = body[1:].strip()
         elif len(ln) - len(ln.lstrip()) >= 2:
             continue
         if CTX_NOTICE_RE.match(body):
-            return True
-    return False
+            full = True
+    return full
 
 
 def classify_pane(raw: str) -> str:

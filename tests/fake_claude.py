@@ -32,7 +32,7 @@ import time
 import threading
 import tty
 
-CTX_NOTICE = "Context limit reached \u00b7 /compact to continue"  # wording from the Claude Code binary; the layout around it is assumed
+CTX_NOTICE = "  \u23bf  Context limit reached \u00b7 /compact or /clear to continue"  # as captured from a real session (2.1.354)
 FAKE_DIR = os.environ.get("FAKE_DIR", "/tmp")
 PRO = os.environ.get("FAKE_PRO", "pros")
 ARGV = sys.argv[1:]
@@ -132,7 +132,7 @@ class Session:
         if extra:
             lines.append(extra)
         if getattr(self, "full", False):
-            lines.append(CTX_NOTICE)  # assumed layout: the harness's own notice on a line of its own above the input box
+            lines.append(CTX_NOTICE)
         w += "\n".join(lines) + "\n"
         w += "-" * 60 + " %s\n" % self.name
         w += "\x1b[39m❯\xa0%s\n" % self.buf
@@ -259,7 +259,8 @@ class Session:
             self.draw("Error during compaction")
         else:
             self.full = False
-            self.draw()
+            self.out += [CTX_NOTICE, "\u276f /compact Keep: the open task", "  \u23bf  Compacted (ctrl+o to see full summary)", "  \u23bf  Referenced file notes.md"]
+            self.draw()  # a real session keeps the old notice on screen above the compaction's result
 
     def full_input(self, text):
         if text.startswith("/compact"):

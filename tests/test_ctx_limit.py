@@ -51,6 +51,17 @@ class Classify(unittest.TestCase):
         filler = "\n".join("line %d" % i for i in range(30))
         self.assertEqual(self.c(NOTICE + "\n" + filler + "\n\u276f\xa0\n"), "prompt")
 
+    def test_a_notice_answered_by_a_compaction_is_history(self):
+        """Real screen, Claude Code 2.1.354: the old notice stays above "Compacted"; a failed compaction leaves the session full."""
+        rule = "\u2500" * 40
+        box = "\n" + rule + "\n\u276f\xa0\n" + rule + "\n  bypass permissions on\n"
+        old = "  \u23bf  Context limit reached \u00b7 /compact or /clear to continue\n\u276f /compact Keep: the open task\ngiven\n"
+        done = old + "  \u23bf  Compacted (ctrl+o to see full summary)\n  \u23bf  Referenced file notes.md"
+        self.assertEqual(self.c(done + box), "prompt")
+        self.assertEqual(self.c(old + "  \u23bf  Error during compaction" + box), "ctxfull")
+        self.assertEqual(self.c(done + "\n\u25cf Read(b.txt)\n" + old.splitlines()[0] + box), "ctxfull")  # full again later
+        self.assertEqual(self.c(old.splitlines()[0] + "\n\u25cf Going on with the task." + box), "prompt")
+
     def test_a_running_compaction_is_working_even_if_the_notice_is_still_shown(self):
         self.assertEqual(self.c(NOTICE + "\nCompacting conversation\u2026 (esc to interrupt)\n\u276f\xa0\n"), "working")
         self.assertEqual(self.c(NOTICE + "\nCompacting conversation\u2026\n\u276f\xa0\n"), "working")
