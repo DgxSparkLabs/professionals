@@ -4,6 +4,15 @@
 
 - Fix: `pros team --tree` left out professionals that had sent each other tasks once the call that started them was older than
   `--since`. They now show, starting at one that no other of them summoned. Tests: `tests/test_tank_features.py`.
+- New: tokens per task. `pros audit-trail NAME` (text and `--json`) shows what the agent spent on each task, from the moment the
+  task reached it to its reply: `tokens` per row with input, cache_write, cache_read, output and total (text shows output and
+  total; cache reads dominate a total). Each assistant message counts once (key message id + request id, also across the files of
+  a resumed session). A task still open is counted so far (`open`); messages received mid-task fall in the window; where two
+  tasks overlap in time the shared tokens are reported apart (`shared`, with the task ids) and not added to either; a session
+  restart adds its transcript; a missing transcript, a harness other than Claude, or a task not delivered yet is `known: false`
+  ("not known"), never 0, and one missing file of several marks `partial`. Tokens of tasks the agent sent on (parent link) show
+  as `helpers`, never in the parent's total. Transcripts are found by time with a byte search and read forward; nothing is
+  cached or written. New file `lib/pros_audit/tasktokens.py`. Tests: `tests/test_task_tokens.py`.
 - Fix: a watcher could shrink a professional's window. A second tmux client (even `attach -f read-only,ignore-size`) in a small pane
   resized the window (seen: 161x3), the input prompt was off screen, and messages to an idle professional stayed queued with no
   error. pros now holds every session window at 200x50 (`window-size manual`), repairs a shrunk one before each delivery, and

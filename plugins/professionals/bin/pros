@@ -4468,8 +4468,77 @@ def verdict_view(v) -> dict:
             "kind": v.get("kind", ""), "at": v.get("t", 0)}
 
 
-def trail_rows(name, since_s=0.0, ms=None) -> list:
-    """Every task to `name` that pros still keeps, oldest first: request, reply, state, time taken, verdicts, refused tools."""
+def transcript_files(sid, proto="claude") -> list:
+    """Every transcript file of a Claude session id (a resumed or restarted session can leave more than one); [] for other harnesses."""
+    if not sid or proto != "claude":
+        return []
+    return [str(x) for x in sorted((Path.home() / ".claude" / "projects").glob("*/%s.jsonl" % sid))]
+
+
+def task_specs(ms, name, cut) -> list:
+    """The time window of each task to `name` (first ask, created >= cut): from the moment it reached the agent to its reply.
+    end_kind: reply, answered, deadline (failed without a reply) or open (counted so far).  A task not delivered yet has no window."""
+    out, t_now = {}, now()
+    for m in ms:
+        if m["kind"] == "task" and m["to"] == name and m.get("created", 0) >= cut:
+            out.setdefault(m["task"], m)
+    specs = []
+    for task, q in out.items():
+        rep_ = next((m for m in ms if m["kind"] == "reply" and m["from"] == name and m["task"] == task and m["created"] >= q["created"] and not m.get("suppressed")), None)
+        start = q.get("injected_at") or (q["created"] if q.get("state") in ("answered", "failed") else None)
+        if rep_:
+            end, kind = rep_["created"], "reply"
+        elif q.get("answered_at"):
+            end, kind = q["answered_at"], "answered"
+        elif q.get("state") in ("queued", "injected"):
+            end, kind = t_now, "open"
+        else:
+            end, kind = min(t_now, q.get("deadline") or t_now), "deadline"
+        specs.append({"task": task, "q": q, "start": start, "end": max(end, start) if start else end, "open": kind == "open", "end_kind": kind})
+    return specs
+
+
+def agent_tokens(name, ms, cut) -> dict:
+    """{task: tokens block} for the tasks to `name` since `cut` (pros_audit.tasktokens; read-only, nothing cached)."""
+    lib = str(Path(os.path.realpath(__file__)).parent.parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from pros_audit import tasktokens
+    specs = task_specs(ms, name, cut)
+    sess = [{"id": x["id"], "started": x["started"], "ended": x["ended"], "harness": x["harness"]} for x in hist_sessions(name)]
+    live = [s for s in specs if s["start"]]
+    got = tasktokens.compute([{k: s[k] for k in ("task", "start", "end", "open")} for s in live], sess,
+                             lambda sid: transcript_files(sid, next((x["harness"] for x in sess if x["id"] == sid), "claude")))
+    res = {}
+    for s in specs:
+        b = got.get(s["task"]) or {"known": False, "open": s["open"], "partial": False, "shared": None, "reason": "not delivered to the agent yet",
+                                   **{k: None for k in tasktokens.KINDS}, "total": None}
+        res[s["task"]] = dict(b, window={"start": s["start"], "end": s["end"], "end_kind": s["end_kind"]})
+    return res
+
+
+def helper_tokens(name, rows, ms, memo) -> None:
+    """Adds `helpers` to each row's tokens: the tokens of the tasks this task's agent sent on (parent link), each from that
+    helper's own window.  They are the helpers' own tasks and are never added to the parent's total."""
+    for r in rows:
+        kids = [c for c in ms if c["kind"] == "task" and c.get("parent") == r["msg"] and c["to"] not in (name, "user")]
+        if not kids:
+            continue
+        items = []
+        for c in kids:
+            key = (c["to"], c["task"])
+            if c["to"] not in memo:
+                memo[c["to"]] = agent_tokens(c["to"], ms, min(k["created"] for k in kids if k["to"] == c["to"]) - 1)
+            b = memo[c["to"]].get(c["task"]) or {}
+            items.append({"pro": c["to"], "task": c["task"], "total": b.get("total"), "output": b.get("output"), "open": bool(b.get("open"))})
+        known = [i["total"] for i in items if i["total"] is not None]
+        r["tokens"]["helpers"] = {"tasks": items, "total": sum(known) if len(known) == len(items) else None,
+                                  "output": sum(i["output"] for i in items if i["output"] is not None) if len(known) == len(items) else None}
+
+
+def trail_rows(name, since_s=0.0, ms=None, tokens=False) -> list:
+    """Every task to `name` that pros still keeps, oldest first: request, reply, state, time taken, verdicts, refused tools
+    (and, with tokens, what the agent spent on each task)."""
     ms = all_msgs() if ms is None else ms
     cut = now() - since_s if since_s else 0
     hist = hist_rows(name)
@@ -4492,13 +4561,37 @@ def trail_rows(name, since_s=0.0, ms=None) -> list:
         out.append({"task": task, "msg": q["id"], "from": q["from"], "asked_at": q["created"], "request": first_line(q["body"]),
                     "reply": first_line(rep_["body"]) if rep_ else "", "state": q.get("state", ""), "time_s": int(round(took)) if took is not None else None,
                     "verdicts": vs.get(task, []), "refused": [{"tool": k[0], "target": k[1], "n": n} for k, n in sorted((den.get(task) or {}).items())]})
-    return sorted(out, key=lambda r: r["asked_at"])
+    out = sorted(out, key=lambda r: r["asked_at"])
+    if tokens and out:
+        blocks = agent_tokens(name, ms, min(r["asked_at"] for r in out) - 1)
+        for r in out:
+            r["tokens"] = blocks.get(r["task"]) or {"known": False, "reason": "no window"}
+        helper_tokens(name, out, ms, {})
+    return out
+
+
+def tok_text(t) -> str:
+    """One line for a row: output tokens and the total (cache reads dominate a total, so both are shown)."""
+    if not t.get("known"):
+        return "tokens: not known (%s)" % (t.get("reason") or "no data")
+    s = "tokens: %s output, %s total" % (short_num(t["output"]), short_num(t["total"]))
+    if t.get("open"):
+        s += " so far (task open)"
+    if t.get("partial"):
+        s += " (partial: a transcript is missing)"
+    sh = t.get("shared")
+    if sh:
+        s += "; +%s shared with %s (overlapping tasks, split not possible)" % (short_num(sh["total"]), ", ".join(sh["with"]))
+    h = t.get("helpers")
+    if h:
+        s += "; helpers: %s" % ("%s total" % short_num(h["total"]) if h["total"] is not None else "not known")
+    return s
 
 
 def cmd_audit_trail(a):
     require_user("read the audit trail", "a professional session must not read other sessions' tasks; it reads pros evaluations")
     name = check_name(a.name)
-    rows = trail_rows(name, parse_since(a.since))
+    rows = trail_rows(name, parse_since(a.since), tokens=True)
     unrated = sum(1 for r in rows if not r["verdicts"] and r["reply"])
     if a.unrated:
         rows = [r for r in rows if not r["verdicts"] and r["reply"]]
@@ -4514,6 +4607,8 @@ def cmd_audit_trail(a):
                                              dur_text(r["time_s"]), v or "no verdict"))
         print("  asked: %s" % r["request"])
         print("  reply: %s" % (r["reply"] or "(none)"))
+        if r.get("tokens"):
+            print("  %s" % tok_text(r["tokens"]))
         if r["refused"]:
             print("  refused: %s" % ", ".join("%s %s x%d" % (x["tool"], x["target"].replace("\n", " ")[:80], x["n"]) for x in r["refused"]))
     print("%d tasks, %d replies without a verdict%s" % (len(rows), unrated, " (pros rate %s good|neutral|bad \"why\" --task TASK)" % name if unrated else ""))

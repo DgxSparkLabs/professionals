@@ -122,3 +122,20 @@ tamper-proofing. If you need that, run professionals as a separate OS user or ke
 
 The runtime's own message files (`$PRO_HOME/run/msgs/`) hold full task bodies; they are mode 0600 in 0700 directories and are not
 part of the audit store, its retention or its purge.
+
+## Tokens per task (`pros audit-trail`)
+
+`pros audit-trail NAME [--since 7d] [--json]` adds a `tokens` block to each task: the tokens that agent spent from the moment the task
+reached it (`injected_at`) to its reply. Kinds stay apart in JSON (`input`, `cache_write`, `cache_read`, `output`, `total`); the text
+line shows output and total, because cache reads dominate a total.
+
+- One assistant message counts once (message id + request id), also when a resumed session's transcript copies old history.
+- Open task: counted so far, `open: true`. Failed without a reply: the window ends at its deadline (`window.end_kind`).
+- Overlapping tasks of one agent: tokens inside both windows are not added to either; they are in `shared` (`with`, `output`, `total`)
+  and the text says the split is not possible.
+- Restarts: every session of the agent that overlaps the window is read. `partial: true` means one of several transcripts is missing.
+- Not known (`known: false`, numbers null, `reason`): no transcript, a harness other than Claude, no session covers the task, or the
+  task is not delivered yet. Never shown as 0.
+- `helpers`: tasks the agent sent on under this task (parent link) with their own totals; they are the helpers' tokens and are not in the parent's.
+- Cost: transcripts are time ordered; a byte search finds the window and only it is read, so a 4 GB transcript costs well under a second per window. No cache, nothing is written.
+- This is separate from `pros audit import` (the audit store's exchange rows); the two use the same dedup key.
