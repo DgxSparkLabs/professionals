@@ -5110,13 +5110,13 @@ def eval_store():
 
 def cmd_evaluate(a):
     me = self_name()
-    roots = [m for m in all_msgs() if m["kind"] == "task" and m["task"] == a.task and not m.get("parent")]
+    roots = all_msgs(task=a.task, kind="task")  # oldest first; a task sent from inside another task has a parent: it counts too
     mine = [m for m in roots if m["from"] == me] if me != "user" else roots
     if not roots:
         die("no task %s here (only the messages pros still keeps can be evaluated)" % a.task, 3, "not_found")
     if not mine:
         die("task %s was sent by %s; only its caller or the user evaluates it" % (a.task, roots[0]["from"]), 4)
-    m = sorted(mine, key=lambda x: x["created"])[0]
+    m = mine[0]
     crit = list(EVAL_CRIT[a.status])
     for c in a.criterion or []:
         cid, _, out = c.partition("=")

@@ -5,6 +5,8 @@
 - Fixed: a task no longer closes while the professional's own helpers work. A turn that ended with a background subagent or workflow still
   running sent its status line as the final answer. The Stop hook's `background_tasks` list is read now: the message becomes a status and
   the task stays open. `pros wait --help` says that one wait lasts at most `max_ask_wait_s`.
+- Fixed: `pros evaluate` refused every task that a professional had sent while it worked on a task of its own ("no task ... here"), so a
+  lead could not rate its helpers. It accepts them now; still only the caller or the user may rate a task.
 - Faster: waiting no longer burns a processor core. With 8,700 stored messages every look of `pros wait` (five a second) checked the date of
   every message file and copied every message. Now the folder is walked only when its own time changed, and only the messages asked for are
   copied (`all_msgs(task=..., kind=...)`). Measured on that folder: one look 147 ms -> 5 ms of processor time; a 20 s wait 17 s -> about 8 s, the

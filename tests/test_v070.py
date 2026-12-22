@@ -334,6 +334,17 @@ class Evaluations(PiCase):
         rec = json.loads(self.ok("evaluations", "--json").stdout)["recent"][0]
         self.assertEqual((rec["pro"], rec["status"], rec["evaluator"]), ("beta", "failed", "alpha"))
 
+    def test_caller_evaluates_a_task_sent_from_inside_its_own_task(self):
+        for n in ("alpha", "beta"):
+            self.summon(n)
+        self.ok("send", "alpha", "NOREPLY", "--task", "t-own")
+        self.wait_until(lambda: any(m["task"] == "t-own" and m["state"] == "injected" for m in self.msgs()), 15, "alpha has it")
+        self.ok("send", "beta", "NOREPLY", as_pro="alpha")
+        m = [m for m in self.msgs() if m["to"] == "beta" and m["kind"] == "task"][0]
+        self.assertTrue(m["parent"])  # sent from inside t-own
+        self.assertEqual(self.pro("evaluate", m["task"], "passed", as_pro="beta").returncode, 4)
+        self.assertIn("to beta", self.ok("evaluate", m["task"], "passed", as_pro="alpha").stdout)
+
     def test_protocol_and_skill_mention_evaluations(self):
         mod = load_pros(self.home)
         self.assertIn("{pros} evaluations", mod.PROTOCOL)
