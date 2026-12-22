@@ -295,6 +295,8 @@ class TeamTree(ProTestCase):
         self.assertEqual(c(activity="needs approval", state="dialog", reason="permission dialog")[0], "blocked")
         self.assertEqual(c(activity="stuck", state="stuck", reason="no activity")[0], "stuck")
         self.assertEqual(c(activity="limit", state="limit")[0], "blocked")
+        self.assertEqual(c(activity="ready", state="idle", undelivered=2, reason="free, but 2 unread message(s) not delivered: x"),
+                         ("blocked", "free, but 2 unread message(s) not delivered: x"))
 
     def test_tree_lines(self):
         m = self.mod()

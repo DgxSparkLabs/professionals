@@ -5850,6 +5850,8 @@ def row_cause(r, stuck_s) -> tuple:
     bgt = "; %d background job%s" % (bg, "" if bg == 1 else "s") if bg else ""
     if act == "needs approval":
         return "blocked", "blocked on a person: %s (pros attach %s)" % (r.get("reason") or "a dialog", r["name"])
+    if r.get("undelivered"):  # free, yet its queue does not move: a delivery problem, never shown as plain ready
+        return "blocked", r.get("reason") or "free, but %d unread message(s) not delivered" % r["undelivered"]
     if r.get("state") == "limit":
         return "blocked", "blocked: usage limit reached"
     if r.get("state") == "stuck":
