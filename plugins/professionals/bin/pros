@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -6870,6 +6871,107 @@ def cmd_attach(a):
     return 0
 
 
+# --------------------------------------------------------------------------- watch: live sessions side by side
+
+WATCH_EVERY_S = 3
+WATCH_OPEN_S = 60  # a view nobody ever joined goes away after this
+
+
+def watch_match(name, filters) -> bool:
+    """A filter without * matches the start of the name; no filter matches everybody."""
+    return not filters or any(fnmatch.fnmatchcase(name, f if "*" in f else f + "*") for f in filters)
+
+
+def watch_tmux(*args):
+    """The views live on a tmux server of their own, so a view is never mistaken for a professional."""
+    return subprocess.run(["tmux", "-L", sock() + "-view", "-f", "/dev/null", *args], capture_output=True, text=True, env=clean_env(), timeout=15)
+
+
+def cmd_watch(a):
+    for f in a.filter:
+        if not re.fullmatch(r"[A-Za-z0-9_.*-]+", f):
+            die("a filter holds letters, digits, - _ . and * (quote a *: pros watch '*-lead')", 2)
+    filters = sorted(set(a.filter))
+    v = "watch-" + (hashlib.sha1(" ".join(filters).encode()).hexdigest()[:8] if filters else "all")
+    if watch_tmux("has-session", "-t", "=" + v).returncode:
+        pane = [sys.executable, os.path.realpath(__file__), "watch-pane", v, *filters]
+        envs = ["-e", "PRO_HOME=%s" % pro_home(), "-e", "PRO_TMUX_SOCKET=%s" % sock()]
+        r = watch_tmux("new-session", "-d", "-s", v, "-x", "240", "-y", "60", *envs, shlex.join(pane))
+        if r.returncode and watch_tmux("has-session", "-t", "=" + v).returncode:
+            die("cannot open the view: " + r.stderr.strip(), 5)
+        watch_tmux("set-option", "-t", "=%s:" % v, "mouse", "on")
+        watch_tmux("set-option", "-w", "-t", "=%s:" % v, "pane-border-status", "top")
+        watch_tmux("set-option", "-w", "-t", "=%s:" % v, "pane-border-format", " #{?@pro,#{@pro},who is here} ")
+    argv = ["tmux", "-L", sock() + "-view", "attach", "-t", "=" + v]
+    if a.print or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("%s    (detach with Ctrl-b d; the view closes when its last watcher leaves)" % shlex.join(argv))
+        return 0
+    env = dict(os.environ)
+    env.pop("TMUX", None)  # also from inside another tmux
+    os.execvpe("tmux", argv, env)
+
+
+def watch_sync(v, filters):
+    """One look: a read-only pane per matching live session, none for a session that ended. Returns the matching team rows,
+    or None when pros team gave no answer (the panes then stay as they are)."""
+    r = subprocess.run([sys.executable, os.path.realpath(__file__), "team", "--json"], capture_output=True, text=True, timeout=60)
+    try:
+        team = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        team = None
+    if team is None:
+        return None
+    rows = [t for t in team if t.get("scope") != "adhoc" and watch_match(t["name"], filters)]
+    live = {t["session"]: t["name"] for t in rows}
+    have, changed = {}, False
+    for line in watch_tmux("list-panes", "-t", "=%s:" % v, "-F", "#{pane_id} #{@session}").stdout.splitlines():
+        pid, _, s = line.partition(" ")
+        if s:
+            have[s] = pid
+    for s, pid in have.items():
+        if s not in live:
+            watch_tmux("kill-pane", "-t", pid)
+            changed = True
+    for s, name in live.items():
+        if s in have:
+            continue
+        hold_size(s, start=True)
+        att = shlex.join(["tmux", "-L", sock(), "attach", "-f", "read-only,ignore-size", "-t", "=" + s])
+        cmd = "while :; do TMUX= %s 2>/dev/null; clear; echo 'between sessions'; sleep 2; done" % att
+        pid = watch_tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=%s:" % v, cmd).stdout.strip()
+        if pid:
+            watch_tmux("set-option", "-p", "-t", pid, "@session", s)
+            watch_tmux("set-option", "-p", "-t", pid, "@pro", name)
+            changed = True
+        watch_tmux("select-layout", "-t", "=%s:" % v, "tiled")  # makes room for the next one
+    if changed:
+        watch_tmux("select-layout", "-t", "=%s:" % v, "tiled")
+    return rows
+
+
+def cmd_watch_pane(a):
+    joined, t0 = False, now()
+    while True:
+        n = watch_tmux("display-message", "-p", "-t", "=%s:" % a.view, "#{session_attached}").stdout.strip()
+        joined = joined or n not in ("", "0")
+        if n == "0" and (joined or now() - t0 > WATCH_OPEN_S):
+            watch_tmux("kill-session", "-t", "=" + a.view)
+            return 0
+        rows = watch_sync(a.view, a.filter)
+        head = "%s  %s" % (time.strftime("%H:%M:%S"), " ".join(a.filter) or "everybody")
+        if rows is None:
+            out = [head + ": pros team gave no answer; trying again"]
+        else:
+            out = [head + ": %d live" % len(rows), ""]
+            for r in sorted(rows, key=lambda r: r["name"]):
+                out.append("%s  %s" % (r["name"], paint(r.get("cause_color"), r.get("cause") or r.get("activity") or "", True)))
+                out.append(paint("stopped", "   called by %s" % (r.get("summoner") or "user"), True))
+            if not rows:
+                out.append("nobody matches now; a pane opens when one starts")
+        print("\033[2J\033[H" + "\n".join(out), flush=True)
+        time.sleep(WATCH_EVERY_S)
+
+
 # --------------------------------------------------------------------------- new / validate / publish
 
 TEMPLATE = """---
@@ -7413,6 +7515,12 @@ def build_parser():
     sp.add_argument("--loop", action="store_true")
     sp = add("attach", cmd_attach)
     sp.add_argument("name")
+    sp = add("watch", cmd_watch, help="see every live professional side by side, read-only; with filters only the names that match")
+    sp.add_argument("filter", nargs="*", help="start of a name (ra), or a pattern with * ('*-lead'); several are allowed; none shows everybody")
+    sp.add_argument("--print", action="store_true", help="print the tmux line to join the view instead of joining it")
+    sp = add("watch-pane", cmd_watch_pane, help=argparse.SUPPRESS)
+    sp.add_argument("view")
+    sp.add_argument("filter", nargs="*")
     sp = add("new", cmd_new)
     sp.add_argument("name")
     sp.add_argument("--purpose", required=True)

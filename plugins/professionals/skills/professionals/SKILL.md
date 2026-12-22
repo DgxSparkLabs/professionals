@@ -46,6 +46,7 @@ Do not summon for small things you can do well in a minute. Each professional is
 | `pros stop <name>` or `pros stop --all` | Stop one professional or all of them |
 | `pros reap` | Stop idle professionals past the idle limit |
 | `pros attach <name>` | Print the tmux line to watch a professional live |
+| `pros watch [filter ..]` | For a person at a terminal: every live professional side by side, read-only. A filter is the start of a name (`ra`) or a pattern (`'*-lead'`); panes come and go with the sessions. Without a terminal it prints the tmux line |
 | `pros new <name> --purpose .. [--tags ..]` | Scaffold a new professional from the template |
 | `pros validate <name>` | Check a definition before use |
 | `pros publish <name>` | Validate, commit, push or open a pull request |

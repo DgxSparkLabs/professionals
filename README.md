@@ -87,7 +87,7 @@ Each one is also a plain skill, so you can install a single persona on its own: 
 3. **Delegate.** Every professional checks the task against its scope. Outside it, the professional hands that part to someone better, or declines with a reason. The delegation chain travels with the message, so loops are refused.
 4. **Grow.** No fit? `professional-smith` writes a new definition from the template, practices it on sample tasks, validates it and publishes it.
 
-Useful commands: `pros list`, `pros add <dir>`, `pros sessions <name>`, `pros search <words>`, `pros team`, `pros attach <name>`, `pros stop <name>`, `pros doctor`. The full list is in the skill: `plugins/professionals/skills/professionals/SKILL.md`.
+Useful commands: `pros list`, `pros add <dir>`, `pros sessions <name>`, `pros search <words>`, `pros team`, `pros attach <name>`, `pros watch`, `pros stop <name>`, `pros doctor`. The full list is in the skill: `plugins/professionals/skills/professionals/SKILL.md`.
 
 ## Your own folders as professionals
 
@@ -149,7 +149,7 @@ Operations guide: [docs/audit-operations.md](docs/audit-operations.md). Privacy 
 
 **Does it run in the cloud?** No. Every session runs on your own machine.
 
-**Can I watch a professional work?** Yes. `pros attach <name>` prints the tmux command to join its session.
+**Can I watch a professional work?** Yes. `pros attach <name>` prints the tmux command to join its session. `pros watch` shows all of them side by side, read-only; `pros watch ra` only names that start with `ra`, `pros watch '*-lead'` only names that end with `-lead`.
 
 **What if tmux is missing?** `pros doctor` tells you and shows the install line for your system.
 

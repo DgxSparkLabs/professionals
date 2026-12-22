@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New: `pros watch [filter ..]` shows every live professional side by side, read-only. A filter is the start of a name, or a pattern with `*`.
+  A pane opens when a matching session starts and closes when it ends; the first pane lists who is here and why each one is in its state.
+  The view closes when its last watcher leaves. Tests: `tests/test_watch.py`.
 - Fixed: a task no longer closes while the professional's own helpers work. A turn that ended with a background subagent or workflow still
   running sent its status line as the final answer. The Stop hook's `background_tasks` list is read now: the message becomes a status and
   the task stays open. `pros wait --help` says that one wait lasts at most `max_ask_wait_s`.
