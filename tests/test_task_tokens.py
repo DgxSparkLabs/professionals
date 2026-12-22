@@ -173,6 +173,38 @@ class PerTask(Tokens):
         self.assertIn("not delivered", k["reason"])
 
 
+class Review(Tokens):
+    def test_numbers_do_not_depend_on_since(self):
+        n = float(int(time.time()))
+        self.session("alpha", "sid-1", n - 9000)
+        self.ask("alpha", "t-old", n - 5400, 4400)       # asked 90 min ago, runs until 16 min ago
+        self.ask("alpha", "t-new", n - 3000, 100)        # asked 50 min ago, inside the old one
+        self.transcript("sid-1", [line(n - 4000, "o1", o=1), line(n - 2950, "x1", o=20), line(n - 2000, "o2", o=300)])
+        wide = self.trail()
+        short = self.trail("alpha", "--since", "1h")
+        self.assertNotIn("t-old", short)
+        self.assertEqual(wide["t-new"]["tokens"], short["t-new"]["tokens"])
+        self.assertEqual(short["t-new"]["tokens"]["shared"]["with"], ["t-old"])
+        self.assertEqual(short["t-new"]["tokens"]["output"], 0)
+        self.assertEqual(short["t-new"]["tokens"]["shared"]["output"], 20)
+
+    def test_helper_cut_is_taken_over_all_rows(self):
+        t = self.t0
+        self.session("alpha", "sid-a", t - 100)
+        self.session("beta", "sid-b", t - 100)
+        p1 = self.ask("alpha", "t-p1", t, 1000)
+        p2 = self.ask("alpha", "t-p2", t + 100, 300)
+        self.msg("alpha", "beta", "t-h1", "task", "h1", t + 500, injected_at=t + 501, answered_at=t + 600, parent=p1["id"], state="answered")
+        self.msg("beta", "alpha", "t-h1", "reply", "d", t + 600, state="queued")
+        self.msg("alpha", "beta", "t-h2", "task", "h2", t + 200, injected_at=t + 201, answered_at=t + 300, parent=p2["id"], state="answered")
+        self.msg("beta", "alpha", "t-h2", "reply", "d", t + 300, state="queued")
+        self.transcript("sid-a", [line(t + 10, "a1", o=1)])
+        self.transcript("sid-b", [line(t + 250, "b1", o=40), line(t + 550, "b2", o=60)])
+        rows = self.trail()
+        self.assertEqual(rows["t-p1"]["tokens"]["helpers"]["total"], 60)
+        self.assertEqual(rows["t-p2"]["tokens"]["helpers"]["total"], 40)
+
+
 class ReadOnlyAndBisect(Tokens):
     def snapshot(self):
         out = {}

@@ -4498,19 +4498,22 @@ def task_specs(ms, name, cut) -> list:
     return specs
 
 
-def agent_tokens(name, ms, cut) -> dict:
-    """{task: tokens block} for the tasks to `name` since `cut` (pros_audit.tasktokens; read-only, nothing cached)."""
+def agent_tokens(name, ms, shown) -> dict:
+    """{task: tokens block} for the task ids in `shown` (pros_audit.tasktokens; read-only, nothing cached).  Every window that
+    overlaps a shown one takes part in the split, shown or not, so a number does not depend on --since; only the shown are returned."""
     lib = str(Path(os.path.realpath(__file__)).parent.parent / "lib")
     if lib not in sys.path:
         sys.path.insert(0, lib)
     from pros_audit import tasktokens
-    specs = task_specs(ms, name, cut)
+    allspecs = task_specs(ms, name, 0)
+    show = [s for s in allspecs if s["task"] in shown]
+    specs = [s for s in allspecs if s in show or any(o["start"] and s["start"] and s["start"] <= o["end"] and s["end"] >= o["start"] for o in show)]
     sess = [{"id": x["id"], "started": x["started"], "ended": x["ended"], "harness": x["harness"]} for x in hist_sessions(name)]
     live = [s for s in specs if s["start"]]
     got = tasktokens.compute([{k: s[k] for k in ("task", "start", "end", "open")} for s in live], sess,
                              lambda sid: transcript_files(sid, next((x["harness"] for x in sess if x["id"] == sid), "claude")))
     res = {}
-    for s in specs:
+    for s in show:
         b = got.get(s["task"]) or {"known": False, "open": s["open"], "partial": False, "shared": None, "reason": "not delivered to the agent yet",
                                    **{k: None for k in tasktokens.KINDS}, "total": None}
         res[s["task"]] = dict(b, window={"start": s["start"], "end": s["end"], "end_kind": s["end_kind"]})
@@ -4520,17 +4523,20 @@ def agent_tokens(name, ms, cut) -> dict:
 def helper_tokens(name, rows, ms, memo) -> None:
     """Adds `helpers` to each row's tokens: the tokens of the tasks this task's agent sent on (parent link), each from that
     helper's own window.  They are the helpers' own tasks and are never added to the parent's total."""
-    for r in rows:
-        kids = [c for c in ms if c["kind"] == "task" and c.get("parent") == r["msg"] and c["to"] not in (name, "user")]
-        if not kids:
-            continue
-        items = []
+    kids_of = {r["msg"]: [c for c in ms if c["kind"] == "task" and c.get("parent") == r["msg"] and c["to"] not in (name, "user")] for r in rows}
+    want = {}
+    for kids in kids_of.values():  # one read per helper, for the tasks of all rows
         for c in kids:
-            key = (c["to"], c["task"])
-            if c["to"] not in memo:
-                memo[c["to"]] = agent_tokens(c["to"], ms, min(k["created"] for k in kids if k["to"] == c["to"]) - 1)
+            want.setdefault(c["to"], set()).add(c["task"])
+    for pro, tasks in want.items():
+        memo[pro] = agent_tokens(pro, ms, tasks)
+    for r in rows:
+        items = []
+        for c in kids_of[r["msg"]]:
             b = memo[c["to"]].get(c["task"]) or {}
             items.append({"pro": c["to"], "task": c["task"], "total": b.get("total"), "output": b.get("output"), "open": bool(b.get("open"))})
+        if not items:
+            continue
         known = [i["total"] for i in items if i["total"] is not None]
         r["tokens"]["helpers"] = {"tasks": items, "total": sum(known) if len(known) == len(items) else None,
                                   "output": sum(i["output"] for i in items if i["output"] is not None) if len(known) == len(items) else None}
@@ -4563,7 +4569,7 @@ def trail_rows(name, since_s=0.0, ms=None, tokens=False) -> list:
                     "verdicts": vs.get(task, []), "refused": [{"tool": k[0], "target": k[1], "n": n} for k, n in sorted((den.get(task) or {}).items())]})
     out = sorted(out, key=lambda r: r["asked_at"])
     if tokens and out:
-        blocks = agent_tokens(name, ms, min(r["asked_at"] for r in out) - 1)
+        blocks = agent_tokens(name, ms, {r["task"] for r in out})
         for r in out:
             r["tokens"] = blocks.get(r["task"]) or {"known": False, "reason": "no window"}
         helper_tokens(name, out, ms, {})
