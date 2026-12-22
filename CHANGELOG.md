@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed, for professionals on other machines (each with a test in `tests/test_peers.py`):
+  - A `peers.json` that could not be read for a moment, or had a wrong entry, made every waiting message fail as "refused", on either side, and
+    an answer given meanwhile was never sent. Such messages now wait and are sent again. A home that is really not listed is still refused.
+  - `NAME@NAME`, the long form of `NAME`, left the task open after its answer, which ended in a false timeout.
+  - A professional added here with the name of a peer, while a message for that peer waited, stopped every delivery pass of this home.
+  - A line from ssh that is not UTF-8 ended `pros send` with an error and stopped the delivery passes.
+  - `pros receive` ended without an answer on some malformed input, so the sender would have tried again for ever; it now refuses it.
+  - A message refused after its `pros send` had been killed was dropped without telling the sender.
 - Fixed: Claude Code 2.1.355 asks "Trust this repository?" when a professional's folder lies in a git repository. `pros` did not know the
   wording and waited until its time was up. It answers when the repository itself is the registered folder; for a folder inside a
   larger repository it does not answer and says why.

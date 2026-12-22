@@ -2517,6 +2517,15 @@ def peers() -> dict:
     return out
 
 
+def peer_unsure(home) -> bool:
+    """peers.json cannot be read, or has an entry for `home` that cannot be used: somebody is editing it.  Messages then wait; they are not refused."""
+    f = pro_home() / "peers.json"
+    if not f.exists() or home in peers():
+        return False
+    d = read_json(f)
+    return not isinstance(d, dict) or home in d
+
+
 def is_local(name) -> bool:
     return name in ((reg_get(tolerant=True)[0]).get("entries") or {}) or adhoc_get(name) is not None
 
@@ -2525,8 +2534,10 @@ def peer_of(to):
     """(home, name there) of an address on another machine, or None.  A professional of this home wins over a peer of the same name."""
     hit = PEER_ADDR.match(to or "")
     if hit:
-        return (hit[2], hit[1]) if hit[2] in peers() else None
-    return (to, to) if to in peers() and not is_local(to) else None
+        return (hit[2], hit[1]) if hit[2] in peers() or peer_unsure(hit[2]) else None
+    if not to or to in RESERVED or is_local(to):
+        return None
+    return (to, to) if to in peers() or peer_unsure(to) else None
 
 
 def wire_out(x, home) -> str:
@@ -2546,6 +2557,12 @@ def wire_in(x, home) -> str:
     return where if name == where and not is_local(where) else name + "@" + where
 
 
+def wire_addrs(m, home) -> dict:
+    """The addresses of a message as `home` reads them.  Fixed when it is queued: a professional added here later may take over a name."""
+    return {"from": wire_out(m["from"], home), "to": m["to"].partition("@")[0], "reply_to": wire_out(m["reply_to"], home),
+            "chain": [wire_out(x, home) for x in m["chain"]]}
+
+
 def away_queue(home) -> str:
     return "away-" + home
 
@@ -2560,11 +2577,12 @@ def away_ssh(home, m) -> tuple:
     """Give one message to the other machine: ("stored" | "have" | "refused" | "retry", why; for a taken one: "yes" or why it is not urgent there)."""
     p = peers().get(home)
     if not p:
+        if peer_unsure(home):
+            return "retry", "peers.json here cannot be read, or its entry for %s is wrong" % home
         return "refused", "%s is no longer in peers.json" % home
     left = m.get("deadline_s") or max(20.0, m["deadline"] - m["created"])
     w = {k: m[k] for k in ("id", "task", "kind", "body")}
-    w.update({"from": wire_out(m["from"], home), "to": peer_of(m["to"])[1], "reply_to": wire_out(m["reply_to"], home),
-              "chain": [wire_out(x, home) for x in m["chain"]], "deadline_s": left})
+    w.update(m.get("wire") or wire_addrs(m, home), deadline_s=left)
     w.update({k: m[k] for k in ("fresh", "progress", "outcome", "urgent") if m.get(k)})
     cmd = shlex.split(os.environ.get("PRO_SSH_BIN") or "ssh") + ["-T", "-p", str(int(p.get("port") or 22)), "-o", "BatchMode=yes",
                                                                 "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]
@@ -2573,7 +2591,8 @@ def away_ssh(home, m) -> tuple:
     if p.get("user"):
         cmd += ["-l", str(p["user"])]
     try:
-        r = subprocess.run(cmd + ["--", p["host"], "pros receive"], input=json.dumps(w), capture_output=True, text=True, timeout=25, env=clean_env())
+        r = subprocess.run(cmd + ["--", p["host"], "pros receive"], input=json.dumps(w), capture_output=True, timeout=25, env=clean_env(),
+                           encoding="utf-8", errors="replace")  # what ssh or the network says may be in any encoding
     except subprocess.TimeoutExpired:
         return "retry", "no answer in 25 s"
     except OSError as e:
@@ -2627,14 +2646,14 @@ def away_flush(home, force=False) -> str:
                     state = ""
                 with contextlib.suppress(OSError):
                     os.unlink(qd / f)
-            if state == "refused" and m["from"] != "pro" and not m.get("sending"):
+            if state == "refused" and m["from"] != "pro" and not pid_alive(m.get("sending")):
                 notify(m["from"], m["task"], "dropped: %s %s to %s was refused there: %s" % (m["kind"], m["task"], m["to"], why), outcome="dropped")
     return ""
 
 
 def away_post(m, home) -> str:
     """Store and queue a message for another machine, and try once now.  delivered = the other machine has it (its professional may still start)."""
-    m["session"], m["away"], m["sending"] = away_queue(home), home, True
+    m["session"], m["away"], m["sending"], m["wire"] = away_queue(home), home, os.getpid(), wire_addrs(m, home)
     save_msg(m)
     queue_add(m["session"], m)
     try:
@@ -2657,8 +2676,12 @@ def away_post(m, home) -> str:
 
 def away_tick():
     for home in away_homes():
-        with contextlib.suppress(Fail):
+        try:
             away_flush(home)
+        except Fail:
+            continue
+        except Exception as e:  # noqa: BLE001  (trouble with one machine never stops the deliveries here)
+            log("away-error", home=home, err=str(e)[:200])
 
 
 def away_overdue(m):
@@ -2689,7 +2712,7 @@ def receive_check(w, home) -> dict:
     task = text("task", r"-|[A-Za-z0-9][A-Za-z0-9._:-]{0,79}")
     frm, back, to = text("from", WIRE_ADDR.pattern), text("reply_to", WIRE_ADDR.pattern), text("to", r"[a-z0-9-]{1,40}")
     chain = w.get("chain")
-    if not isinstance(w.get("body"), str) or not isinstance(chain, list) or len(chain) > 50 or not all(isinstance(x, str) and WIRE_ADDR.match(x) for x in chain):
+    if not isinstance(w.get("body"), str) or not isinstance(chain, list) or len(chain) > 50 or not all(isinstance(x, str) and WIRE_ADDR.fullmatch(x) for x in chain):
         die("bad body or chain", 2)
     if "@" in frm or (frm == "pro" and kind != "note"):
         die("bad from", 2)  # a key speaks for its own home only
@@ -2723,10 +2746,11 @@ def receive_urgent(to) -> str:
 
 def receive_close(m):
     """An answer, or the final note, of a task we sent there: the task message here gets the same end."""
+    who = m["from"].partition("@")[0]  # the name there: here it may be written NAME or NAME@HOME
     for o in all_msgs(task=m["task"], kind="task"):
         if o.get("away") != m["away_from"] or o["from"] != m["to"] or o["state"] not in ("queued", "injected"):
             continue
-        if m["kind"] == "reply" and o["to"] == m["from"]:
+        if m["kind"] == "reply" and o["to"].partition("@")[0] == who:
             o["state"], o["answered_at"] = "answered", now()
         elif m.get("outcome") == "timeout":
             o["overdue"] = True
@@ -2739,11 +2763,13 @@ def receive_close(m):
 
 def receive(raw, home) -> dict:
     if home not in peers():
+        if peer_unsure(home):
+            die("peers.json there cannot be read, or its entry for %s is wrong" % home, 4, err="peers_unsure")
         die("this home does not know %s (peers.json)" % home, 4)
     try:
         m = receive_check(json.loads(raw), home)
-    except ValueError:
-        die("not JSON", 2)
+    except (ValueError, RecursionError, OverflowError):
+        die("not JSON, or not of a usable form", 2)
     to = m["to"]
     with lock("receive-" + home, 15):
         old = get_msg(m["id"])
@@ -2790,7 +2816,7 @@ def cmd_receive(a):
             die("message too large (most %d bytes)" % WIRE_MAX, 2)
         out = receive(raw.decode("utf-8"), a.sender)
     except Fail as e:
-        out = {"ok": False, "error": str(e), "retry": e.err == "registry_changed" or str(e).startswith("lock busy")}
+        out = {"ok": False, "error": str(e), "retry": e.err in ("registry_changed", "peers_unsure") or str(e).startswith("lock busy")}
     except UnicodeDecodeError:
         out = {"ok": False, "error": "not UTF-8"}
     print(json.dumps(out), flush=True)
@@ -3022,6 +3048,10 @@ def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallbac
         if "@" in to:
             die("%s: no such place in peers.json (known: %s)" % (to, ", ".join(sorted(peers())) or "none"), 2)
         check_name(to, "recipient")
+    if away:
+        if away[0] not in peers():
+            die("peers.json cannot be read, or its entry for %s is wrong: %s" % (away[0], pro_home() / "peers.json"), 2)
+        to = wire_in(to, away[0])  # tester@tester is tester: one name for one professional, or its answer does not find the task
     c = cfg()
     if to == me:
         die("refusing to send to yourself", 4)
@@ -5817,7 +5847,7 @@ def installed_core() -> bool:
 
 
 def cmd_summon(a):
-    if peer_of(a.name):
+    if peer_of(a.name) and peer_of(a.name)[0] in peers():
         print("%s lives on another machine; nothing to start here: pros send %s \"<text>\" starts it there" % (a.name, a.name))
         return 0
     return summon(a.name, a.scope, a.mode, a.model, a.allow_persona_tools, fresh=a.fresh, fork=a.fork, session=a.session, harness=a.harness, thinking=a.thinking)
@@ -6599,6 +6629,8 @@ def cmd_ask(a):
         print("note: --wait clamped to %ds (the Bash tool kills longer commands); use pros wait to continue" % cap, file=sys.stderr)
         wait = cap
     me, away = self_name(), peer_of(a.to)
+    if away:
+        a.to = wire_in(a.to, away[0])
     if a.to not in ("user", me) and not adhoc_get(a.to) and not away:
         check_name(a.to, "recipient")
         gate(a.to, "messaged")  # allowlisted professionals only; anything else is refused here

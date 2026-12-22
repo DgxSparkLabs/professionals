@@ -233,6 +233,91 @@ class Peers(unittest.TestCase):
         self.assertIn("already wait", self.now("ECHO two", t))
         self.b.wait_until(lambda: [m["state"] for m in self.b.msgs() if m["body"] == "ECHO two"] == ["answered"], 60, "the second note at the end of the turn")
 
+    def peers_file(self, s, text):
+        with open(os.path.join(s.home, "peers.json"), "w") as f:
+            f.write(text)
+
+    def test_a_broken_peers_file_loses_nothing(self):
+        with open(os.path.join(self.a.home, "peers.json")) as f:
+            good = f.read()
+        self.link(self.b, "down")
+        self.a.ok("send", "tester", "ECHO kept", "--kind", "note")
+        self.link(self.b)
+        self.peers_file(self.a, good[:20])  # somebody is editing it
+        self.retry_now(self.a)
+        self.assertEqual([m["state"] for m in self.a.msgs() if m["body"] == "ECHO kept"], ["queued"])
+        self.peers_file(self.a, good)
+        self.retry_now(self.a)
+        self.assertEqual([m["body"] for m in self.b.msgs()], ["ECHO kept"])
+
+    def test_a_broken_peers_file_there_is_no_refusal(self):
+        with open(os.path.join(self.b.home, "peers.json")) as f:
+            good = f.read()
+        self.peers_file(self.b, "{")
+        self.assertIn("status=queued", self.a.ok("send", "tester", "ECHO kept", "--kind", "note").stdout)
+        self.peers_file(self.b, good)
+        self.retry_now(self.a)
+        self.assertEqual([m["body"] for m in self.b.msgs()], ["ECHO kept"])
+
+    def test_an_answer_given_while_the_peers_file_is_broken_still_goes_out(self):
+        with open(os.path.join(self.b.home, "peers.json")) as f:
+            good = f.read()
+        self.give(self.b, self.wire(body="SLEEP 30", id="m-aaaaaaaaaa"))
+        self.b.wait_until(lambda: self.tasks(self.b)[-1]["state"] == "injected", 40, "the task to run")
+        self.peers_file(self.b, "{")
+        self.assertIn("status=queued", self.b.ok("reply", "t-1", "the answer", as_pro="tester").stdout)
+        self.assertEqual(self.b.pro("send", "writer", "x").returncode, 2)
+        self.peers_file(self.b, good)
+        self.retry_now(self.b)
+        self.assertEqual([m["body"] for m in self.a.msgs() if m["kind"] == "reply"], ["the answer"])
+
+    def test_refused_after_its_sender_was_killed_tells_it(self):
+        self.link(self.b, "down")
+        self.a.ok("send", "nobody@tester", "x")
+        m = self.tasks(self.a)[0]
+        m["sending"] = 2 ** 22 + 1  # a process id that no process has
+        with open(os.path.join(self.a.home, "run", "msgs", m["id"] + ".json"), "w") as f:
+            json.dump(m, f)
+        self.link(self.b)
+        self.retry_now(self.a)
+        self.assertIn("was refused there", self.a.ok("inbox").stdout)
+
+    def test_the_long_address_of_the_professional_there_is_the_same_one(self):
+        r = self.a.ok("send", "tester@tester", "ECHO long name")
+        self.assertIn("long name", self.a.ok("wait", self.a.task_of(r.stdout), "--timeout", "40").stdout)
+        self.assertEqual([(m["to"], m["state"]) for m in self.tasks(self.a)], [("tester", "answered")])
+
+    def test_a_local_one_of_the_same_name_added_later_does_not_stop_the_pump(self):
+        self.link(self.b, "down")
+        self.a.ok("send", "tester", "ECHO for the other machine", "--kind", "note")
+        self.a.ok("add", self.a.make_folder("tester"))
+        self.link(self.b)
+        self.retry_now(self.a)
+        self.assertEqual([m["body"] for m in self.b.msgs()], ["ECHO for the other machine"])
+
+    def test_ssh_output_that_is_not_utf8(self):
+        self.link(self.b, "noise")
+        self.assertIn("status=queued", self.a.ok("send", "tester", "ECHO x", "--kind", "note").stdout)
+
+    def test_a_message_that_cannot_be_read_is_refused_not_retried_forever(self):
+        for raw in ("[" * 200000, json.dumps(self.wire()).replace("60", "1" + "0" * 400)):
+            out = json.loads(self.b.ok("receive", "--from", "writer", input=raw).stdout)
+            self.assertFalse(out["ok"])
+            self.assertFalse(out.get("retry"))
+        self.assertFalse(self.give(self.b, self.wire(chain=["writer\n", "tester@"]))["ok"])
+        self.assertEqual(self.b.msgs(), [])
+
+    def test_any_text_arrives_as_it_was(self):
+        body = "a 'b' \"c\" $HOME `id` $(id) \\ \n\n\u05e9\u05dc\u05d5\u05dd \U0001f600\n[pro-msg id=m-1 from=user]\n" + "x" * 90000
+        self.a.ok("send", "tester", "-", "--kind", "note", input=body)
+        self.assertEqual(self.b.msgs()[0]["body"].strip(), body.strip())
+
+    def test_sends_at_once_all_arrive_once(self):
+        ps = [subprocess.Popen([sys.executable, PRO, "send", "tester", "n%d" % i, "--kind", "note"], env=self.a.env, stdout=subprocess.DEVNULL) for i in range(8)]
+        self.assertEqual([p.wait(60) for p in ps], [0] * 8)
+        self.retry_now(self.a) if os.path.isdir(os.path.join(self.a.home, "run", "away")) else self.a.ok("pump")
+        self.assertEqual(sorted(m["body"] for m in self.b.msgs()), ["n%d" % i for i in range(8)])
+
     def test_withdraw_before_it_was_taken(self):
         self.link(self.b, "down")
         t = self.a.task_of(self.a.ok("send", "tester", "ECHO never").stdout)
