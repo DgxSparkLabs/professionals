@@ -13,6 +13,21 @@
   ("not known"), never 0, and one missing file of several marks `partial`. Tokens of tasks the agent sent on (parent link) show
   as `helpers`, never in the parent's total. Transcripts are found by time with a byte search and read forward; nothing is
   cached or written. New file `lib/pros_audit/tasktokens.py`. Tests: `tests/test_task_tokens.py`.
+- Fix: a session that hit Claude Code's "Context limit reached" (auto-compact off) was shown as `ready: accepting input`, so its caller
+  waited and the work stood still. It now has its own state `ctxfull` (not the usage `limit`): red in `pros team`, `--json` and `--tree`
+  with the cause "blocked: context full, being compacted". The pane notice must start the line (or follow a result mark): the same
+  words in an agent's text, a quote or the input box do not count. pros itself recovers it from the pump (no new daemon): after
+  `ctx_settle_s` (8) of notice and `ctx_quiet_s` (10) of silence it types `/compact` with a keep-instruction (`ctx_keep`), waits, then
+  tells the agent to go on with its open task (`ctx_resume`). One attempt at a time (the session lock plus a phase in the state file),
+  a repeat tick does nothing, and a session that compacted itself first is left alone. Queued messages are not typed into the full
+  session (also not by the Stop hook) and are delivered after. If `/compact` does not start within `ctx_start_s` (45) or end within
+  `ctx_compact_timeout_s` (600), the row says "blocked: compaction failed, needs a person (pros attach NAME)" and the summoner gets
+  one note; `ctx_rescue: false` only shows the state. `pros wait` names the cause while pros compacts (exit 3 at the timeout) and
+  ends with exit 5 when a person is needed. Tests: `tests/test_ctx_limit.py` (the fake claude has `FAKE_CTX_*` switches).
+  An answered notice stays on screen above "Compacted", so a notice counts only while no compaction result or new agent bullet is
+  below it. Checked on a real session (Claude Code 2.1.354) that filled up several times in one task and finished it.
+- Test fix: `tests/test_v070.py` `test_summon_argv_and_ready` no longer needs the provider's `agent` program on the caller's PATH
+  (it failed in a systemd user unit); it sets `tool_sandbox: {}` for that test, the argv, guard and ready checks are unchanged.
 - Fix: a watcher could shrink a professional's window. A second tmux client (even `attach -f read-only,ignore-size`) in a small pane
   resized the window (seen: 161x3), the input prompt was off screen, and messages to an idle professional stayed queued with no
   error. pros now holds every session window at 200x50 (`window-size manual`), repairs a shrunk one before each delivery, and

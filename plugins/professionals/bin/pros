@@ -14,7 +14,7 @@ Environment overrides (used by the tests):
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 timeout/pending, 4 refused by policy
 (caps, loop, depth, deadlock, untrusted marketplace), 5 target not usable
-(gone, stuck, dialog, usage limit, failed to start).
+(gone, stuck, dialog, usage limit, context full and not recoverable, failed to start).
 
 Sandbox verdict (Claude Code 2.1.322, Linux, checked on a real session):
   settings {"sandbox": {"enabled": true, "failIfUnavailable": true,
@@ -77,6 +77,11 @@ DEFAULTS = {
     "wake_on_send": True, "failover": True, "msg_retention_days": 30,
     "max_queue": 0,  # a task to a professional with this many queued tasks goes to --fallback or is refused (0: no limit)
     "auto_unblock": True,  # a denial that no deny rule caused is unblocked by pros itself (entry auto_unblock: false turns it off)
+    "ctx_rescue": True,  # a session that hit Claude Code's context limit is compacted by pros (/compact), then told to go on; false: only shown
+    "ctx_settle_s": 8, "ctx_quiet_s": 10,  # the notice must stand this long, and the session must be this quiet, before pros types /compact (a self-compacting session goes first)
+    "ctx_start_s": 45, "ctx_compact_timeout_s": 600,  # /compact must start within ctx_start_s and end within ctx_compact_timeout_s, else a person is asked (pros attach)
+    "ctx_keep": "the open task id and who gets the reply, what is done, what is next, the files you wrote or read for it, open findings with their source lines, and every limit and rule you were given",
+    "ctx_resume": "Your context was compacted automatically because it was full. Go on with your open task from your notes and state files; do not start it over.",
     "blocked_models": ["fable"],  # a model whose name contains one of these runs only when the user stored it on that professional's entry
 }
 DEFAULT_DENY = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.netrc", "~/.claude/.credentials.json"]
@@ -1126,8 +1131,34 @@ def input_line_state(raw: str) -> str:
     return "draft" if visible else "empty"
 
 
+CTX_NOTICE_RE = re.compile(r"^Context limit reached\s*[\u00b7|:-]\s*/compact\b[^`\"'\u2018-\u201d]*$")
+CTX_DONE_RE = re.compile(r"^\u23bf\s*Compacted\b")
+CTX_MARKS = "\u23bf\u26a0\u2717\u2718!*"
+
+
+def ctx_notice(lines) -> bool:
+    """True when a line is Claude Code's own 'Context limit reached' notice (shown when auto-compact is off), not the same words
+    in an agent's text or in the input box: the line starts with the notice (or a result mark before it), so a bullet (a quoted
+    line starts with a bullet, quote, backtick, prompt or box glyph), a line indented under a bullet, or a typed draft never matches.
+    An answered notice stays on screen: a "Compacted" result or a new bullet of the agent below it makes it history."""
+    full = False
+    for ln in lines:
+        body = ln.strip()
+        if ln.startswith("\u25cf") or CTX_DONE_RE.match(body):
+            full = False
+            continue
+        if body[:1] and body[0] in CTX_MARKS:
+            body = body[1:].strip()
+        elif len(ln) - len(ln.lstrip()) >= 2:
+            continue
+        if CTX_NOTICE_RE.match(body):
+            full = True
+    return full
+
+
 def classify_pane(raw: str) -> str:
-    """trust | limit | gone | permission | working | prompt | draft | unknown.  Never 'idle' from text alone."""
+    """trust | limit | ctxfull | gone | permission | working | prompt | draft | unknown.  Never 'idle' from text alone.
+    ctxfull: the context limit notice (0.9.5); not the usage limit."""
     plain = ANSI_ANY.sub("", raw)
     lines = [l.rstrip() for l in plain.splitlines() if l.strip()]
     tail = "\n".join(lines[-14:])
@@ -1143,6 +1174,8 @@ def classify_pane(raw: str) -> str:
         return "permission"
     if "esc to interrupt" in tail.lower():
         return "working"
+    if ctx_notice(lines[-14:]):
+        return "working" if "compacting conversation" in tail.lower() else "ctxfull"
     st = input_line_state(raw)
     if st == "empty":
         return "prompt"
@@ -1587,7 +1620,7 @@ def start_auto_unblock(s):
 
 
 def live_state(rec, pane=None) -> tuple:
-    """(state, reason).  state: starting idle busy stuck dialog limit gone."""
+    """(state, reason).  state: starting idle busy stuck dialog limit ctxfull gone."""
     s = rec["session"]
     if not has_session(s):
         return "gone", "no tmux session"
@@ -1605,6 +1638,8 @@ def live_state(rec, pane=None) -> tuple:
         return "dialog", "permission dialog"
     if c == "limit":
         return "limit", "usage limit reached"
+    if c == "ctxfull":
+        return "ctxfull", ctx_reason(st_get(s))
     st = st_get(s)
     hs = st.get("state", "")
     age = now() - float(rec.get("started", now()))
@@ -1624,6 +1659,115 @@ def live_state(rec, pane=None) -> tuple:
     if age > cfg()["ready_timeout_s"] * 2:
         return "stuck", "never became ready"
     return "starting", ""
+
+
+# --------------------------------------------------------------------------- context limit (0.9.5)
+# Claude Code with auto-compact off stops at "Context limit reached" and takes no more input until /compact.  The pane shows
+# it as its own state (ctxfull, never ready).  The pump (run by every pros command and by `wait`) compacts such a session once:
+# state["ctx"] = {"phase": seen | compacting | failed, "since", "typed", "why"}; the session lock makes it one attempt at a
+# time, and a repeat tick finds the phase and does nothing.  No daemon.
+
+CTX_FAILED = "compaction failed"
+
+
+def ctx_on() -> bool:
+    return cfg().get("ctx_rescue") is not False
+
+
+def ctx_num(key) -> float:
+    try:
+        return float(cfg().get(key, DEFAULTS[key]))
+    except (TypeError, ValueError):
+        return float(DEFAULTS[key])
+
+
+def ctx_reason(st) -> str:
+    """The reason text of a ctxfull row; ctx_person() and row_cause() read it."""
+    why = (st.get("ctx") or {}).get("why") or ""
+    if (st.get("ctx") or {}).get("phase") == "failed":
+        return "%s%s" % (CTX_FAILED, ": " + why if why else "")
+    if not ctx_on():
+        return "context limit reached; automatic compaction is off"
+    return "context limit reached; being compacted"
+
+
+def ctx_person(rec) -> bool:
+    """A ctxfull session only a person can free: pros gave up on it, or the rescue is switched off."""
+    st = st_get(rec["session"])
+    return not ctx_on() or (st.get("ctx") or {}).get("phase") == "failed"
+
+
+def type_line(s, text):
+    """One line typed key by key (a slash command is not a paste), then Enter."""
+    tmux("send-keys", "-t", "=%s:" % s, "-l", text)
+    time.sleep(0.8)
+    send_keys(s, "Enter")
+
+
+def ctx_fail(rec, why):
+    s = rec["session"]
+    st = st_get(s)
+    st_set(s, ctx=dict(st.get("ctx") or {}, phase="failed", why=why, at=now()))
+    log("ctx-failed", session=s, why=why)
+    notify(rec.get("summoner", "user"), "-", "%s hit its context limit and could not be compacted (%s). Try: pros attach %s" % (rec["name"], why, rec["name"]))
+
+
+def ctx_has_open_task(rec) -> bool:
+    return any(m["to"] == rec["name"] and m["kind"] == "task" and m["state"] == "injected" for m in all_msgs())
+
+
+def ctx_tick(rec, state) -> bool:
+    """The pump, with lock(session) held.  Moves the rescue one step; True = hold delivery this tick (a compaction is still under
+    way, or the session was just told to go on)."""
+    s = rec["session"]
+    st = st_get(s)
+    ctx = st.get("ctx") or {}
+    phase, t = ctx.get("phase", ""), now()
+    if rec.get("proto", "claude") != "claude":
+        return False
+    if state == "ctxfull":
+        if not ctx_on() or phase == "failed":
+            return False
+        if not phase:
+            st_set(s, ctx={"phase": "seen", "since": t})
+            log("ctx-seen", session=s)
+        elif phase == "seen":
+            if t - ctx.get("since", t) > ctx_num("ctx_compact_timeout_s"):
+                ctx_fail(rec, "the input box was never free for /compact")
+            elif t - ctx.get("since", t) >= ctx_num("ctx_settle_s") and t - last_activity_t(rec, st) >= ctx_num("ctx_quiet_s"):
+                raw = capture(s, ansi=True)  # re-read right before typing: a self-compacting session or a person may have acted
+                if classify_pane(raw) == "ctxfull" and input_line_state(raw) == "empty":
+                    st_set(s, ctx=dict(ctx, phase="compacting", typed=t))  # recorded first: a crash here never types twice
+                    log("ctx-compact", session=s)
+                    type_line(s, "/compact Keep: " + str(cfg().get("ctx_keep") or DEFAULTS["ctx_keep"]))
+        elif phase == "compacting" and t - ctx.get("typed", t) > ctx_num("ctx_start_s"):
+            ctx_fail(rec, "/compact did not run")
+        return False
+    if phase == "seen":
+        st_set(s, ctx=None)  # the notice went away without us (the session compacted itself, or a person did)
+    elif phase == "failed" and state in ("idle", "busy"):
+        st_set(s, ctx=None)  # a person freed it
+    elif phase == "compacting":
+        if t - ctx.get("typed", t) > ctx_num("ctx_compact_timeout_s"):
+            ctx_fail(rec, "compaction did not end in %d s" % ctx_num("ctx_compact_timeout_s"))
+        elif state == "idle" and t - ctx.get("typed", t) >= 3 and classify_pane(capture(s, ansi=True)) == "prompt":
+            st_set(s, ctx=None)
+            log("ctx-resume", session=s)
+            if ctx_has_open_task(rec):
+                type_line(s, str(cfg().get("ctx_resume") or DEFAULTS["ctx_resume"]))
+                return True
+        else:
+            return True  # the compaction has not ended, or the go-on line is not typed yet: nothing is delivered before it
+    return False
+
+
+def ctx_hold(s) -> bool:
+    """True when the session must not be given a message now: a rescue is under way, or its pane shows the notice."""
+    if (st_get(s).get("ctx") or {}).get("phase"):
+        return True
+    with contextlib.suppress(Exception):
+        return classify_pane(capture(s, ansi=True)) == "ctxfull"
+    return False
 
 
 def last_activity_t(rec, st=None) -> float:
@@ -2827,7 +2971,14 @@ def pump_inner():
                 if pend and now() - pend.get("at", 0) > 3:  # 0.8.2: its process found the lock busy (a restart still running): retry
                     st_set(s, auto_unblock_pending=dict(pend, at=now()))
                     start_auto_unblock(s)
-                if state == "idle":
+                resumed = False
+                try:
+                    resumed = ctx_tick(rec, state)
+                except Fail:
+                    pass
+                except Exception as e:  # noqa: BLE001  (the rescue never breaks the pump)
+                    log("ctx-error", session=s, err=str(e)[:200])
+                if state == "idle" and not resumed:
                     deliver_next(rec)
                     note_undelivered(rec)
         except Fail:
@@ -3693,6 +3844,9 @@ def hook_stop(s, p, common):
                     start_cap_handoff(s)  # T113: delivered as soon as the session is idle; no note, nothing is stuck
                 return
             auto_reply(s, p.get("last_assistant_message"), p.get("transcript_path"))
+            if queue_len(s) and ctx_hold(s):  # 0.9.5: a full context takes no message; it stays queued until the compaction is over
+                st_set(s, state="idle", blocks=0, **common)
+                return
             m, dst = queue_claim(s, "stop-hook")
             if m:
                 if os.environ.get("PRO_TEST_DIE_AFTER_CLAIM"):
@@ -5656,7 +5810,7 @@ def wait_for(task, timeout, me=None, register=True):
             st = live_state(tgt)[0] if tgt else "gone"
             if code == 3:
                 out = "pending_target_stuck" if st in ("stuck", "dialog", "limit") else "pending"
-            elif st == "stuck":
+            elif st == "stuck" or (st == "ctxfull" and tgt and ctx_person(tgt)):
                 out = "pending_target_stuck"
         ret = ("note" if r["kind"] == "note" else "reply") if r else "none"
         audit_emit("wait_end", {"wait": wid, "outcome": out, "exit": code, "returned": ret, "returned_msg": r["id"] if r else None,
@@ -5696,7 +5850,7 @@ def wait_for_inner(task, timeout, me=None, register=True):
                             continue  # the pump just stored the answer or the final note: return that, not "gone"
                         return 5, None
                     state, _ = live_state(rec)
-                    if state in ("limit", "stuck"):  # a stuck target ends the wait (exit 5), never held to the timeout
+                    if state in ("limit", "stuck") or (state == "ctxfull" and ctx_person(rec)):  # a stuck target ends the wait (exit 5), never held to the timeout
                         return 5, None
                     dialog_since = (dialog_since or now()) if state == "dialog" else None
                     if dialog_since and now() - dialog_since > 20:
@@ -5704,6 +5858,14 @@ def wait_for_inner(task, timeout, me=None, register=True):
             if now() >= end:
                 return 3, None
             time.sleep(0.2)
+
+
+def ctx_words(t, rec, reason, m) -> str:
+    """describe_target for a session at its context limit: what pros does about it, or who must."""
+    if ctx_person(rec):
+        why = reason if reason.startswith(CTX_FAILED) else "context limit reached, automatic compaction is off"
+        return "%s is out of context (%s) and needs a person: pros attach %s; message is %s" % (t, why, t, m["state"])
+    return "%s hit its context limit; it is being compacted by pros and the message is delivered after (message is %s)" % (t, m["state"])
 
 
 def describe_target(task):
@@ -5715,6 +5877,8 @@ def describe_target(task):
     if not rec:
         return "%s is not running (stuck: gone)" % t
     state, reason = live_state(rec)
+    if state == "ctxfull":
+        return ctx_words(t, rec, reason, asked[-1])
     m, extra = asked[-1], ""
     if m["state"] == "queued" and m.get("session") == rec["session"]:
         qd = queue_dir(rec["session"])
@@ -5736,6 +5900,10 @@ def final_state(code, r, task) -> tuple:
         return r.get("outcome") or ("timeout" if line.startswith("timeout:") else "failed"), line[:300]
     if code == 5:
         return "open", "target unusable: %s; the task ends by its deadline: pros wait %s" % (describe_target(task), task)
+    asked = [m for m in all_msgs() if m["task"] == task and m["kind"] == "task"]
+    rec = find_session(asked[-1]["to"]) if asked else None
+    if rec and live_state(rec)[0] == "ctxfull":
+        return "open", "your wait ended; %s; the task stays open: pros wait %s" % (describe_target(task), task)
     return "open", "your wait ended; the task is still open, a late answer still arrives: pros wait %s" % task
 
 
@@ -5955,6 +6123,13 @@ def row_cause(r, stuck_s) -> tuple:
         return "blocked", r.get("reason") or "free, but %d unread message(s) not delivered" % r["undelivered"]
     if r.get("state") == "limit":
         return "blocked", "blocked: usage limit reached"
+    if r.get("state") == "ctxfull":  # 0.9.5: its own cause; pros compacts it, or says who must
+        why = str(r.get("reason") or "")
+        if why.startswith(CTX_FAILED):
+            return "blocked", "blocked: compaction failed, needs a person (pros attach %s)" % r["name"]
+        if "automatic compaction is off" in why:
+            return "blocked", "blocked: context full, automatic compaction is off, needs a person (pros attach %s)" % r["name"]
+        return "blocked", "blocked: context full, being compacted"
     if r.get("state") == "stuck":
         return "stuck", "stuck: %s" % (r.get("reason") or "no progress")
     if act == "starting":
@@ -6139,7 +6314,7 @@ def cmd_team(a):
             print("! %s: guard: %s (%s)" % (r["name"], r["guard"], GUARD_NOTE[r["guard"]]))
         if r.get("good_at") or r.get("weak_at"):
             print("~ %s: good at: %s; weak at: %s" % (r["name"], ", ".join(r["good_at"]) or "-", ", ".join(r["weak_at"]) or "-"))
-    print("state: working = in a turn; waiting = turn over but a command it started still runs (not free); ready = free for input; needs approval = a permission, trust or imports dialog waits for a person to answer it in that session (a professional: pros attach NAME)")
+    print("state: working = in a turn; waiting = turn over but a command it started still runs (not free); ready = free for input; needs approval = a permission, trust or imports dialog waits for a person to answer it in that session (a professional: pros attach NAME); ctxfull = out of context: pros compacts it, then delivers (red, with the cause in the tree)")
     if any(r["denied"] for r in rows):
         print("denied: calls refused by permission rules; with auto_unblock on pros lifted them itself, else the summoner got the fix (user: pros unblock NAME). Protected paths stay denied.")
     return 0
