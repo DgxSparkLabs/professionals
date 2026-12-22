@@ -5,6 +5,8 @@
 - Fixed: a task no longer closes while the professional's own helpers work. A turn that ended with a background subagent or workflow still
   running sent its status line as the final answer. The Stop hook's `background_tasks` list is read now: the message becomes a status and
   the task stays open. `pros wait --help` says that one wait lasts at most `max_ask_wait_s`.
+- Fixed: a session without hooks could stay "not ready" although its prompt was there: the answer of `claude agents` was asked once per
+  process and kept. It is asked again after 15 s, and every second while a session starts.
 - Fixed: `pros evaluate` refused every task that a professional had sent while it worked on a task of its own ("no task ... here"), so a
   lead could not rate its helpers. It accepts them now; still only the caller or the user may rate a task.
 - Faster: waiting no longer burns a processor core. With 8,700 stored messages every look of `pros wait` (five a second) checked the date of

@@ -1259,7 +1259,7 @@ def st_set(s, **kw):
         return d
 
 
-_AGENTS = None
+_AGENTS, _AGENTS_AT = None, 0.0
 
 
 def claude_cmd() -> list:
@@ -1341,10 +1341,11 @@ def harness_path(h) -> str:
     return os.pathsep.join([str(Path(__file__).resolve().parent)] + extra + [os.environ.get("PATH", "")])
 
 
-def agents_status() -> dict:
-    """name -> status from `claude agents --json` (one state source)."""
-    global _AGENTS
-    if _AGENTS is None:
+def agents_status(max_age=15.0) -> dict:
+    """name -> status from `claude agents --json` (one state source).  Asked again after max_age seconds: a waiting process lives
+    for minutes, and an answer from before the session was listed would otherwise hold for all of them."""
+    global _AGENTS, _AGENTS_AT
+    if _AGENTS is None or time.monotonic() - _AGENTS_AT > max_age:
         _AGENTS = {}
         try:
             r = subprocess.run(claude_cmd() + ["agents", "--json"], capture_output=True, text=True, timeout=8)
@@ -1353,6 +1354,7 @@ def agents_status() -> dict:
                     _AGENTS[a["name"]] = a.get("status", "")
         except Exception:  # noqa: BLE001
             pass
+        _AGENTS_AT = time.monotonic()
     return _AGENTS
 
 
@@ -5806,6 +5808,8 @@ def wait_ready(rec, owned, timeout, folder=False):
         state, last = live_state(rec, raw)
         if state == "idle" and c == "prompt":
             return True, ""
+        if state == "starting" and c == "prompt":  # no hook has spoken: `claude agents` decides, and it may not list the session yet
+            agents_status(max_age=1.0)
         time.sleep(0.25)
     return False, "not ready within %ds (%s)" % (timeout, last or "no prompt seen")
 

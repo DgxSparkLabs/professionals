@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 import unittest
+from unittest import mock
 from helpers import *
 
 
@@ -69,6 +70,19 @@ class SilentQueue(Base):
         self.assertEqual(len([m for m in self.msgs() if m["kind"] == "note" and m["task"] == task]), 1)  # told once
         with open(os.path.join(self.home, "run", "log", "events.log")) as fh:
             self.assertIn('"ev": "undelivered"', fh.read())
+
+
+class ReadyWithoutHooks(Base):
+    def test_a_session_listed_a_moment_later_becomes_ready(self):
+        mod = load_pros(self.home)
+        answers = ["[]", json.dumps([{"name": "s1", "status": "idle"}])]  # the first ask comes before the session is listed
+
+        def run(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, answers.pop(0) if len(answers) > 1 else answers[0], "")
+        rec = {"session": "s1", "name": "alpha", "started": time.time()}
+        with mock.patch.object(mod, "has_session", lambda s: True), mock.patch.object(mod, "capture", lambda s, ansi=False: "\u276f "), \
+                mock.patch.object(mod, "classify_pane", lambda raw: "prompt"), mock.patch.object(mod.subprocess, "run", run):
+            self.assertEqual(mod.wait_ready(rec, True, 6), (True, ""))
 
 
 class EarlyClose(Base):
