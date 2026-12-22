@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- New: `pros send --now` (a note, or a task). A busy professional reads it at its next tool call instead of at the end of its turn, which
+- New: `pros send --now --kind note`. A busy professional reads it at its next tool call instead of at the end of its turn, which
   can be an hour. A PostToolUse (and PostToolUseFailure) hook returns it as `additionalContext` in the usual `[pro-msg]` form, with a first
-  line that says what it is: a note that changes the running task, a note apart from it, or a separate task (the running task stays open;
-  while two tasks are open the final message is not an auto-reply, so each is answered with `pros reply <task>`). A professional waiting in
+  line that says what it is: a note that changes the running task, or one apart from it. Notes only: a task sent into a running
+  turn would leave the running task without its answer, so it is refused (exit 2). A tool call inside a sub-agent does not take the note. A professional waiting in
   `pros wait` or `pros ask` is reached too: its wait ends early with exit 3 and says the awaited task is still open. A command it is running
   (`sleep`) is never interrupted, and the sender is told "queued, not delivered yet". The Stop hook, the idle paste and the new hook claim by
   the same rename under the session lock, so a message arrives once; state, audit events (`via` stays paste or stop-hook), `pros inbox` and

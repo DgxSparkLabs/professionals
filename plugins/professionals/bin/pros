@@ -2272,7 +2272,7 @@ def queue_claim(s, via="paste", urgent_only=False):
     return None, None
 
 
-# --------------------------------------------------------------------------- urgent (`pros send --now`, D700)
+# --------------------------------------------------------------------------- urgent (`pros send --now`)
 HOOK_CAPS = "posttool"  # what the SessionStart hook of hooks.json reports: this session's hook set has the PostToolUse hook
 
 
@@ -2301,6 +2301,8 @@ def urgent_sync(s):
     if not urgent_queued(s):
         with contextlib.suppress(OSError):
             os.unlink(urgent_flag(s))
+        if urgent_queued(s):  # one was queued between the look and the unlink: its flag must not get lost
+            urgent_flag_set(s)
 
 
 def urgent_unseen(s) -> list:
@@ -2331,11 +2333,8 @@ def urgent_text(m) -> str:
     if m["kind"] == "note" and (m["task"] in ids or same):
         pre = ("URGENT note from %s, sent while you work. It concerns your running task %s, which %s gave you: it changes that task. "
                "Apply it before your next step, then go on; the task is still yours to answer." % (m["from"], m["task"] if m["task"] in ids else same[-1], m["from"]))
-    elif m["kind"] == "note":
-        pre = "URGENT note from %s, sent while you work. It is separate from %s: do not drop that work, and read this first." % (m["from"], run)
     else:
-        pre = ("URGENT separate task %s from %s, sent while you work. %s stays open and is still yours: do not drop it. While two tasks are open your final "
-               "message is not sent as a reply, so answer each task with its own reply command (task id in it)." % (m["task"], m["from"], run.capitalize()))
+        pre = "URGENT note from %s, sent while you work. It is separate from %s: do not drop that work, and read this first." % (m["from"], run)
     return pre + "\n" + render(m)
 
 
@@ -2345,6 +2344,8 @@ def hook_posttool(p) -> int:
     s = os.environ.get("PRO_SESSION")
     if not s or not os.environ.get("PRO_SELF") or not urgent_flag(s).exists():
         return 0
+    if p.get("agent_id"):
+        return 0  # a tool call inside a sub-agent: the note is for the professional itself, its next own tool call gets it
     try:
         with lock(s, 1):
             if not urgent_queued(s):
@@ -2638,7 +2639,7 @@ def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallbac
     """Store and deliver one message.  wake=True (B3): an allowlisted target that is not running is started (cap-checked).
     fallback (B2): the professional a failed task is re-run on instead of a fresh session of `to`.
     deadline_s: seconds the task may take (default deliver_deadline_s).
-    urgent (`--now`, D700): a note or task that a busy session reads at its next tool call, not at the end of its turn."""
+    urgent (`--now`): a note that a busy session reads at its next tool call, not at the end of its turn."""
     me = self_name()
     if deadline_s is not None and not deadline_s > 0:
         die("--deadline must be a positive number of seconds", 2)
@@ -2740,8 +2741,8 @@ def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallbac
 
 def urgent_check(to, kind, adhoc_to, waking) -> tuple:
     """(urgent?, note for the sender) for `--now`.  Same send rights as any message (checked before); a flood of urgent messages is refused (exit 4)."""
-    if kind == "reply" or to == "user":
-        die("--now is for a note or a task to a professional", 2)
+    if kind != "note" or to == "user":
+        die("--now is for a note to a professional (--kind note): a task sent into a running turn would leave the running task without its answer", 2)
     if adhoc_to:
         return False, "%s is a joined session, which has no hook that runs after a tool call" % to
     if waking:
@@ -6015,7 +6016,7 @@ def wait_for_inner(task, timeout, me=None, register=True):
             ids = urgent_for_wait(me)
             if ids:
                 _URGENT_WAIT[:] = ids
-                return 3, None  # D700: an urgent message for the caller ends the wait; the task it waits for stays open
+                return 3, None  # an urgent message for the caller ends the wait; the task it waits for stays open
             if now() - last_pump > 2:
                 last_pump = now()
                 with contextlib.suppress(Exception), audit_as(observer="wait"):
@@ -7347,7 +7348,7 @@ def build_parser():
     sp.add_argument("--keep", action="store_true", help="run the task in the live session even when the target's entry says session fresh")
     sp.add_argument("--fallback", help="if the target dies, fails its turn, misses the deadline or its queue is full, run the task on this professional")
     sp.add_argument("--deadline", type=float, help="seconds the task may take before it fails or fails over (default: deliver_deadline_s)")
-    sp.add_argument("--now", action="store_true", help="a busy target reads it at its next tool call instead of at the end of its turn (a note, or a separate task); an idle one gets it as usual")
+    sp.add_argument("--now", action="store_true", help="a busy target reads it at its next tool call instead of at the end of its turn (notes only: --kind note); an idle one gets it as usual")
     sp.add_argument("--json", action="store_true")
     sp = add("read", cmd_read)
     sp.add_argument("id")

@@ -1,4 +1,4 @@
-"""D700: `pros send --now`, a message that reaches a busy agent at its next tool call (PostToolUse hook) and ends a `pros wait` early."""
+"""`pros send --now`, a message that reaches a busy agent at its next tool call (PostToolUse hook) and ends a `pros wait` early."""
 import json
 import os
 import subprocess
@@ -56,22 +56,23 @@ class Urgent(ProTestCase):
         self.assertEqual(self.by_body("ECHO later")["via"], "stop-hook")
         self.assertFalse(os.path.exists(os.path.join(self.home, "run", "urgent", s)))
 
-    def test_urgent_task_is_separate_and_keeps_both_answers_apart(self):
+    def test_a_task_cannot_be_urgent(self):
+        """A task pushed into a running turn would leave the running task without its answer: refused, nothing is queued."""
+        self.busy(6)
+        r = self.pro("send", "alpha", "ECHO other", "--now")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--kind note", r.stderr)
+        self.assertEqual([m for m in self.msgs() if m["body"] == "ECHO other"], [])
+
+    def test_a_tool_call_inside_a_sub_agent_does_not_take_the_note(self):
         s = self.busy(12)
-        t1 = [m for m in self.msgs() if m["kind"] == "task"][0]["task"]
-        self.wait_until(lambda: "STEP 3" in self.fake_log(s), 15, "step 3")
-        r = self.ok("send", "alpha", "ECHO urgent answer", "--now")
-        t2 = self.task_of(r.stdout)
-        self.wait_until(lambda: len(self.replies()) == 2, 30, "two replies")
-        got = {m["task"]: m["body"] for m in self.replies()}
-        self.assertIn("urgent answer", got[t2])
-        self.assertNotIn("urgent answer", got[t1])
-        self.assertIn("base", got[t1])
-        self.assertNotIn("[auto-reply", got[t2])  # the urgent task is answered by its own reply, never by the final message of the other
-        text = self.mid_text(s)
-        self.assertIn("separate task", text)
-        self.assertIn(t1, text)  # it names the task that keeps running
-        self.assertIn("pros reply %s" % t2, text)
+        self.pro("send", "alpha", "ECHO mine", "--kind", "note", "--now")
+        env = dict(self.env, PRO_SESSION=s, PRO_SELF="alpha")
+        p = subprocess.run([sys.executable, PRO, "hook", "posttooluse"], input=json.dumps({"hook_event_name": "PostToolUse", "agent_id": "a1", "agent_type": "Explore"}),
+                           env=env, cwd=self.proj, capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+        self.wait_until(lambda: self.replies(), 30, "the reply of the first task")
+        self.assertIn("mine", self.replies()[0]["body"])  # the professional itself got it
 
     def mid_text(self, s):
         """The context text the PostToolUse hook gave the fake (it writes it to <session>.midctx)."""
@@ -80,7 +81,7 @@ class Urgent(ProTestCase):
     def test_idle_target_gets_it_by_paste_as_usual(self):
         self.summon("alpha")
         s = self.sess()
-        r = self.ok("send", "alpha", "ECHO now", "--now")
+        r = self.ok("send", "alpha", "ECHO now", "--kind", "note", "--now")
         self.assertIn("status=delivered", r.stdout)
         self.wait_until(lambda: self.acts(s), 15, "acted")
         self.assertEqual(self.by_body("ECHO now")["via"], "paste")
