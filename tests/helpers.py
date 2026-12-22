@@ -97,6 +97,13 @@ class ProTestCase(unittest.TestCase):
 
     def cleanup(self):
         subprocess.run(["tmux", "-L", self.sock, "kill-server"], capture_output=True)
+        d = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid())
+        for n in os.listdir(d) if os.path.isdir(d) else []:  # tmux leaves its socket file behind: 23,814 of them helped to fill /tmp
+            if n == self.sock or n.startswith(self.sock + "-"):
+                try:
+                    os.unlink(os.path.join(d, n))
+                except OSError:
+                    pass
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def config(self, extra):
