@@ -14,6 +14,23 @@
   ("waiting on X"), and the reply comes from the turn that ends after those tasks end (or `pros reply`). A task sent back to a
   professional in the caller's chain never holds the reply, and the deadline still ends a task in every case.
   `start-timing` events log how long each step of a session start took. Tests: `tests/test_tank_fixes.py`.
+- New: agents registering agents. A professional may run `pros add` for a folder inside its own folder (or an `--add-root` the user
+  set on its entry, or config `agent_add_roots`), and `pros remove` for the ones it registered. Flags that widen trust or
+  permissions stay the user's, a folder with hooks, MCP servers or allow rules stays the user's, and the new entry inherits its
+  parent's mode, allow list, deny paths, harness, plugins and sub-agent setting. Limits: `max_depth` (registration depth) and
+  `agent_add_max` (default 8 per parent); config `agent_add: false` turns it off. Each one is logged (`agent_add`).
+- New: `summon_window_s` (default 3600) is the window `summon_budget_per_hour` counts in; `summon_budget` is an alias that wins.
+- New: memory guard. A new session is refused with exit 4 while MemAvailable is below `min_free_mb` (default 1500; 0 turns it off).
+- New: `pros add|enable --session kept|fresh`: with `fresh`, `pros send` and `pros ask` start a new session per task unless
+  `--keep`; `kept` (and no setting) is the old behaviour.
+- New: plugin dependencies. Config `plugins` (every claude session) and `pros add|enable --plugin plugin@marketplace[=owner/repo]`
+  load Claude Code plugins with `--plugin-dir` from the installed copy or the marketplace clone (an unknown marketplace with a repo
+  is added once); the user's settings and the folder are not changed. A missing plugin is a warning; the session still starts.
+- New: `--deny-subagents on|off` (and config `deny_subagents`) denies the built-in Agent/Task tool, so helpers are made through pros.
+- New: `pros team --tree [--color auto|always|never] [--since 2h] [--json]`: the call tree of tasks, each professional with its
+  state and cause (tool, command, helper it waits on, background jobs, ready, blocked on a person, stuck, stopped), colored, with
+  its session tokens. `pros team` has a TOKENS column and a `>` line for every open task a professional sent ("waiting on X").
+  Tests: `tests/test_tank_features.py`.
 - New: `pros withdraw TASK` takes back a task the sender no longer wants. A task still queued is removed from the queue and failed with "withdrawn by sender" (the sender gets a "dropped" note); one already delivered runs on, and the session is not touched (`runs on`, exit 0); an unknown or finished task exits 1 with the reason. It never waits on a busy session. Tests: `tests/test_withdraw.py`.
 - Fix: a queued task now has a maximum queue age, `queue_max_age_s` in `config.json` (default 21600, six hours; 0 turns it off). A task
   still queued that long after it was created fails with "queued too long, never delivered", and its sender gets a "dropped" note.
