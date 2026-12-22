@@ -82,6 +82,13 @@ Every message the CLI delivers starts with one header line, written by the CLI f
 - `chain` is the delegation path so far. It is how loops are caught.
 - Long bodies arrive as a pointer: run `pros read <id>`.
 
+## Professionals on other machines
+
+- `pros list` shows them as `elsewhere`. Send, ask, reply and wait work as usual: `NAME`, or `NAME@HOME` for a helper beside the one of that home.
+- `status=delivered` means the other machine has stored it; `queued` means it could not be reached yet and is sent again by itself: do not send it twice.
+- `--now` works too; the output says whether the note can reach the running turn there. `--fallback` does not.
+- Setup is the user's: `peers.json` and one line in the other side's `authorized_keys` (README, "Professionals on other machines").
+
 ## Urgent messages (`--now`)
 
 - A message normally waits for the end of the recipient's turn, which can be an hour. `pros send <to> <text> --kind note --now` makes a busy professional read it at its next tool call, through a PostToolUse hook. An idle one gets it as usual. Use it only when waiting would waste real work: a correction, or a changed order the team is still building on. Everything else goes without the flag.

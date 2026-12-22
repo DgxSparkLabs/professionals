@@ -114,6 +114,24 @@ It was tried on a real WhatsApp-helper repo: added, summoned, asked where messag
 
 The full specification is in [docs/spec/](docs/spec/spec.md).
 
+## Professionals on other machines
+
+Two homes can message each other over ssh. In each, name the other in `~/.professionals/peers.json`:
+
+```json
+{"docs": {"host": "docs.example", "port": 22, "user": "me", "key": "~/.ssh/peer", "desc": "Writes the docs"}}
+```
+
+On the other machine, give that key one command and nothing else, in `~/.ssh/authorized_keys` (one line; `writer` is what that machine's own
+`peers.json` calls your home):
+
+```
+restrict,command="/full/path/to/pros receive --from writer" ssh-ed25519 AAAA... writer
+```
+
+Then `pros ask docs "..."` works as if it were here. A helper beside it is `helper@docs`. If the other machine is off, the message waits here and
+is sent again until it is taken; it counts once there. Something must run `pros pump` every few seconds on each side while no session is open.
+
 ## Safety and limits
 
 - **Caps.** At most 6 live professionals, chain depth at most 4, a budget of summons per hour, and idle professionals stop after 30 minutes. All are configurable in `~/.professionals/config.json`.

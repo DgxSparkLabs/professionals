@@ -100,6 +100,17 @@ A command that runs for a long time without a tool boundary (for example `sleep`
 session) prints pending replies and marks them `answered`; `origin_session` filters so a reply is
 shown only in the session that asked. `pros ask`/`wait` also read the reply directly from `msgs/`.
 
+### 3.4 Professionals on other machines (`peers.json`, `pros receive`)
+
+| | |
+|---|---|
+| Address | `NAME` = the professional of the home NAME in `peers.json`, `NAME@HOME` = a helper beside it. A professional of this home wins over a peer of the same name |
+| Send | `post` sees the peer, stores and queues the message (`queue/away-HOME`), then `away_flush` gives the queue to `ssh HOST "pros receive"` one by one, oldest first. Not taken: again after 5, 10 .. 120 s, by whoever runs `pros pump` |
+| Receive | sshd runs only `pros receive --from HOME`: one JSON message on stdin, one JSON line back. The sender may name only addresses of its own home. The receipt goes out once the message is stored; the start of a sleeping professional is the pump's work, tried again every 60 s |
+| Exactly once | The id is the sender's. A message that is there already gets `have`, so a lost receipt costs one more attempt, not a second run |
+| Urgent | The sender cannot know whether the other session is busy. The receiver decides (`receive_urgent`), sets the flag file, and says so in the receipt |
+| Limits | 2 MB per message; no `--fallback`; both sides keep their own copy of a task, and the answer closes both |
+
 ## 4. Sequence: ask with a delegation
 
 `user` is a plain session; A and B are professionals. A decides to delegate part of the task.
@@ -210,7 +221,7 @@ paste (no typing vs waking idle sessions; cost is pane scraping). Caps refuse wi
 
 ## 9. Known limits
 
-- Single host and user; no auth between local processes (file access to `PRO_HOME` allows forged messages).
+- One user per home; other machines only through `peers.json` and ssh (3.4), where a key speaks for its own home only. No auth between local processes (file access to `PRO_HOME` allows forged messages).
 - Depends on UI strings (`❯`, "esc to interrupt", "Do you want to proceed", trust text, limit regex);
   a Claude Code UI change breaks delivery/state detection. `MIN_CLAUDE` = 2.1.224.
 - Persona edits apply only after stop + summon (hash noted, not enforced).

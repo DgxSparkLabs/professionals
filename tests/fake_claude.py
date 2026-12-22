@@ -19,7 +19,7 @@ and obeys commands found in the message body, one per line:
 FAKE_OLDHOOKS=1: a session started with the older hook set (no PostToolUse hook, SessionStart without --caps).
 A typed prompt `RUN <pros args>` runs pros with those args (a plain session joining the bus: RUN join lead).
 Env switches: FAKE_REWAKE=1 emulate the asyncRewake Stop hook of hooks.json (`pros hook listen` in the background; exit 2 wakes
-the session with its stderr, without a prompt hook), FAKE_TRUST=1 trust dialog first, FAKE_IMPORTS=1 external-imports dialog, FAKE_FAIL=1 exit at once,
+the session with its stderr, without a prompt hook), FAKE_TRUST=1 trust dialog first (FAKE_TRUST_REPO=<dir>: the form for a repository), FAKE_IMPORTS=1 external-imports dialog, FAKE_FAIL=1 exit at once,
 FAKE_LIMIT=1 usage-limit banner, FAKE_CTX_FULL=1 (or a file $FAKE_DIR/<session>.fillctx) the context-limit notice and a refusal of everything but /compact
 (logs COMPACT <text> on /compact, CTXREJECT <text> on any other input; FAKE_CTX_COMPACT_S=n how long a compaction runs, FAKE_CTX_COMPACT_FAIL=1 the notice
 stays after it, FAKE_CTX_SELF=n the session compacts itself after n seconds, as a self-compact plugin would; every other typed text logs TYPED <text>), FAKE_NOHOOKS=1 never call hooks, FAKE_IGNORE_ENTER=n|all swallow the first n (or every) Enter.
@@ -310,8 +310,9 @@ class Session:
     def trust(self):
         pointer = 0
         while True:
-            opts = ["No, exit", "Yes, I trust this folder"]
-            sys.stdout.write("\x1b[2J\x1b[H Quick safety check: is this a project you trust?\r\n\r\n")
+            repo = os.environ.get("FAKE_TRUST_REPO")
+            opts = ["No, exit", "Yes, I trust this " + ("repository" if repo else "folder")]
+            sys.stdout.write("\x1b[2J\x1b[H " + ("Trust this repository?\r\n\r\n %s\r\n\r\n" % repo if repo else "Quick safety check: is this a project you trust?\r\n\r\n"))
             for i, o in enumerate(opts):
                 sys.stdout.write(" %s%s\n" % ("❯ " if i == pointer else "  ", o))
             sys.stdout.write("\n Enter to confirm\r\n")

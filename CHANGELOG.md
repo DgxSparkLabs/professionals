@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fixed: Claude Code 2.1.355 asks "Trust this repository?" when a professional's folder lies in a git repository. `pros` did not know the
+  wording and waited until its time was up. It answers when the repository itself is the registered folder; for a folder inside a
+  larger repository it does not answer and says why.
+- New: professionals on other machines. `PRO_HOME/peers.json` names other homes and how ssh reaches them; `pros send`, `ask`, `reply`, `wait`,
+  `withdraw` and `list` then work with `NAME` (the professional of that home) or `NAME@HOME` (a helper beside it). `pros receive --from HOME` is
+  the one command the other home's ssh key may run. A message is stored and queued here before it is sent, sent again after 5, 10 .. 120 s until
+  the other side has stored it, kept in order, and counted once there by its id. A task or an answer starts its sleeping professional; a start
+  that fails is told to the sender and tried again every minute. An unknown receiver is refused and the sender told. `--now` works across
+  machines: the receiving side decides whether the note can reach the running turn, and its receipt tells the sender. `--fallback` stays for
+  one machine. Without a `peers.json` nothing changes. Tests: `tests/test_peers.py` (two homes and a stand-in for ssh, `tests/fake_ssh.py`).
 - Fixed: a professional that had the words of the folder trust question in its shown output was reported as waiting for an approval.
 - Fixed: each running `pros wait` made its own delivery pass over all sessions every 2 seconds, so eight waits at once kept more than one
   core busy. Waits that run at once share one pass now.

@@ -13,6 +13,16 @@ class FolderTrust(ProTestCase):
         r = self.summon("reg", env={"FAKE_TRUST": "1"})
         self.assertIn("reused=no", r.stdout)
 
+    def test_repository_question_is_answered_only_when_the_repository_itself_is_registered(self):
+        d = self.make_folder("whole")
+        self.ok("add", d)
+        self.summon("whole", env={"FAKE_TRUST": "1", "FAKE_TRUST_REPO": d})
+        self.ok("stop", "whole")
+        r = self.pro("summon", "whole", "--fresh", env={"FAKE_TRUST": "1", "FAKE_TRUST_REPO": os.path.dirname(d)})
+        self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
+        self.assertIn("whole repository " + os.path.dirname(d), r.stderr)
+        self.assertEqual(self.sessions_alive(), [])
+
     def test_trust_dialog_never_answered_for_unregistered_content_change(self):
         d = self.make_folder("edit")
         self.ok("add", d)
