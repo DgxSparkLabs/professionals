@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from helpers import *
 
@@ -43,6 +44,7 @@ class Peers(unittest.TestCase):
     def retry_now(self, s):
         for f in os.listdir(os.path.join(s.home, "run", "away")):
             os.unlink(os.path.join(s.home, "run", "away", f))
+        s.ok("pump", "--away")
         s.ok("pump")
 
     def tasks(self, s):
@@ -156,7 +158,8 @@ class Peers(unittest.TestCase):
 
     def test_receive_refuses_what_it_should(self):
         for bad in ({"id": "m-1"}, {"id": "../../x"}, {"from": "docs@elsewhere"}, {"from": "a b"}, {"to": "tester@x"}, {"kind": "status"},
-                    {"task": "t 1]"}, {"chain": "x"}, {"chain": ["a>b"]}, {"body": 7}, {"from": "pro"}):
+                    {"task": "t 1]"}, {"chain": "x"}, {"chain": ["a>b"]}, {"body": 7}, {"from": "pro"},
+                    {"reply_to": "alice@"}, {"reply_to": "x@third"}):
             out = self.give(self.b, self.wire(**bad))
             self.assertFalse(out["ok"], bad)
         self.assertFalse(self.give(self.b, self.wire(), frm="stranger")["ok"])
@@ -282,6 +285,70 @@ class Peers(unittest.TestCase):
         self.retry_now(self.a)
         self.assertIn("was refused there", self.a.ok("inbox").stdout)
 
+    def test_a_message_stored_but_not_queued_is_queued_by_the_second_copy(self):
+        self.b.config({"max_live": 0})
+        self.give(self.b, self.wire())
+        q = os.path.join(self.b.home, "run", "queue")
+        for d, _, fs in os.walk(q):
+            for f in fs:
+                os.unlink(os.path.join(d, f))  # as if `pros receive` died between the two steps
+        self.b.config({"max_live": 5})
+        self.assertEqual(self.give(self.b, self.wire())["state"], "have")
+        self.assertEqual(sum(len(fs) for _, _, fs in os.walk(q)), 1)
+        self.give(self.b, self.wire())
+        self.assertEqual(sum(len(fs) for _, _, fs in os.walk(q)), 1)
+
+    def test_an_answer_that_is_refused_leaves_the_task_open(self):
+        self.a.ok("send", "tester", "SLEEP 40", "--task", "t-big")
+        self.b.wait_until(lambda: self.tasks(self.b)[0]["state"] == "injected", 40, "the task to run")
+        r = self.b.pro("reply", "t-big", "-", as_pro="tester", input="x" * 2000001)
+        self.assertEqual(r.returncode, 4, r.stdout)
+        self.assertIn("too large", r.stderr)
+        self.assertEqual(self.tasks(self.b)[0]["state"], "injected")
+        self.b.ok("reply", "t-big", "-", as_pro="tester", input="\u05e9" * 400000)  # 800 kB of text
+        self.assertEqual(self.tasks(self.a)[0]["state"], "answered")
+
+    def test_a_waiting_answer_that_is_refused_is_told_to_the_asker(self):
+        self.a.ok("send", "tester", "SLEEP 40", "--task", "t-big")
+        self.b.wait_until(lambda: self.tasks(self.b)[0]["state"] == "injected", 40, "the task to run")
+        self.link(self.a, "down")
+        self.b.ok("reply", "t-big", "-", as_pro="tester", input="x" * 2000001)
+        self.link(self.a)
+        self.retry_now(self.b)
+        self.b.ok("pump", "--away")
+        self.assertIn("answer was refused", self.a.pro("wait", "t-big", "--timeout", "5").stdout)
+
+    def test_only_the_home_that_got_a_task_can_answer_it(self):
+        self.a.ok("add", self.a.make_folder("alice"))
+        t = self.a.task_of(self.a.ok("send", "alice", "SLEEP 20").stdout)
+        w = self.wire(**{"task": t, "from": "tester", "to": "user", "reply_to": "tester", "body": "FORGED"})
+        self.assertFalse(self.give(self.a, dict(w, kind="reply"))["ok"])
+        self.assertFalse(self.give(self.a, dict(w, kind="note", outcome="failed"))["ok"])
+        self.assertFalse([m for m in self.a.msgs() if m["body"] == "FORGED"])
+
+    def test_a_machine_that_hangs_does_not_hold_up_this_one(self):
+        self.link(self.b, "down")
+        self.a.ok("send", "tester", "x", "--kind", "note")
+        self.link(self.b, "hang")
+        for f in os.listdir(os.path.join(self.a.home, "run", "away")):
+            os.unlink(os.path.join(self.a.home, "run", "away", f))
+        t = time.time()
+        self.a.ok("pump")
+        self.assertLess(time.time() - t, 12)  # the ssh limit is 25 s
+
+    def test_a_note_outlives_the_session_it_waited_for(self):
+        self.b.config({"failover": False})
+        self.a.ok("send", "tester", "SLEEP 60")
+        self.b.wait_until(lambda: self.tasks(self.b)[0]["state"] == "injected", 40, "the task to run")
+        self.a.ok("send", "tester", "ECHO note", "--kind", "note")
+        self.b.ok("pump")
+        subprocess.run(["tmux", "-L", self.b.env["PRO_TMUX_SOCKET"], "kill-session", "-t", "=pro-tester"], check=True)
+        self.b.wait_until(lambda: self.b.pro("pump") and [m["state"] for m in self.b.msgs() if m["body"] == "ECHO note"] == ["answered"], 60, "the note read after a new start")
+
+    def test_text_that_is_not_utf8_arrives_readable(self):
+        self.a.ok("send", "tester", "ECHO bad\udcff", "--kind", "note")
+        self.assertEqual([m["body"] for m in self.b.msgs()], ["ECHO bad?"])
+
     def test_the_long_address_of_the_professional_there_is_the_same_one(self):
         r = self.a.ok("send", "tester@tester", "ECHO long name")
         self.assertIn("long name", self.a.ok("wait", self.a.task_of(r.stdout), "--timeout", "40").stdout)
@@ -315,7 +382,7 @@ class Peers(unittest.TestCase):
     def test_sends_at_once_all_arrive_once(self):
         ps = [subprocess.Popen([sys.executable, PRO, "send", "tester", "n%d" % i, "--kind", "note"], env=self.a.env, stdout=subprocess.DEVNULL) for i in range(8)]
         self.assertEqual([p.wait(60) for p in ps], [0] * 8)
-        self.retry_now(self.a) if os.path.isdir(os.path.join(self.a.home, "run", "away")) else self.a.ok("pump")
+        self.a.ok("pump", "--away")
         self.assertEqual(sorted(m["body"] for m in self.b.msgs()), ["n%d" % i for i in range(8)])
 
     def test_withdraw_before_it_was_taken(self):

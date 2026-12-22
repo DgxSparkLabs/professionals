@@ -10,6 +10,15 @@
   - A line from ssh that is not UTF-8 ended `pros send` with an error and stopped the delivery passes.
   - `pros receive` ended without an answer on some malformed input, so the sender would have tried again for ever; it now refuses it.
   - A message refused after its `pros send` had been killed was dropped without telling the sender.
+  - A message that the other side had stored but not queued (its `pros receive` died in between) counted as delivered and was never read. The
+    second copy now queues it.
+  - An answer that the other side refused counted as given. `pros reply` now fails and the task stays open; the asker of an answer refused
+    later, or of an automatic one, is told. The 2 MB limit counts the text, not its ASCII escapes: 1 million Hebrew letters, not 333,000.
+  - Another machine could answer, or end, a task that was never sent to it, and could have an answer sent to a third place (`reply_to`).
+  - A machine that hangs held up every delivery of this home for up to 25 s at each try. Waiting messages are now tried in their own process.
+  - A note or an answer was left unread when the session it waited for died. It now starts the professional again.
+  - Text that is not UTF-8 was taken by the other side and could never be delivered there. The bad bytes now arrive as `?`.
+  - Advice that could not work across machines ("summon it again", `pros withdraw` of a task that is already there) says what does work.
 - Fixed: Claude Code 2.1.355 asks "Trust this repository?" when a professional's folder lies in a git repository. `pros` did not know the
   wording and waited until its time was up. It answers when the repository itself is the registered folder; for a folder inside a
   larger repository it does not answer and says why.

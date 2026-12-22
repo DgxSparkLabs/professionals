@@ -2591,8 +2591,8 @@ def away_ssh(home, m) -> tuple:
     if p.get("user"):
         cmd += ["-l", str(p["user"])]
     try:
-        r = subprocess.run(cmd + ["--", p["host"], "pros receive"], input=json.dumps(w), capture_output=True, timeout=25, env=clean_env(),
-                           encoding="utf-8", errors="replace")  # what ssh or the network says may be in any encoding
+        r = subprocess.run(cmd + ["--", p["host"], "pros receive"], input=json.dumps(w, ensure_ascii=False), capture_output=True, timeout=25, env=clean_env(),
+                           encoding="utf-8", errors="replace")  # not ASCII escapes: they make Hebrew three times as long
     except subprocess.TimeoutExpired:
         return "retry", "no answer in 25 s"
     except OSError as e:
@@ -2648,7 +2648,14 @@ def away_flush(home, force=False) -> str:
                     os.unlink(qd / f)
             if state == "refused" and m["from"] != "pro" and not pid_alive(m.get("sending")):
                 notify(m["from"], m["task"], "dropped: %s %s to %s was refused there: %s" % (m["kind"], m["task"], m["to"], why), outcome="dropped")
+                if m["kind"] == "reply":
+                    answer_refused(m, why)
     return ""
+
+
+def answer_refused(m, why):
+    """The asker must not wait for an answer that its machine refused."""
+    notify(m["to"], m["task"], "%s answered task %s, but the answer was refused here: %s; ask again" % (m["from"], m["task"], why), outcome="failed")
 
 
 def away_post(m, home) -> str:
@@ -2659,7 +2666,7 @@ def away_post(m, home) -> str:
     try:
         why = away_flush(home, force=m["kind"] == "task" or bool(m.get("urgent")))
     except Fail as e:
-        why = str(e)
+        why = "another message is being sent there" if str(e).startswith("lock busy") else str(e)
     with lock("withdraw-" + m["id"], 35):
         cur = get_msg(m["id"]) or m
         refused = cur["state"] == "failed"
@@ -2682,6 +2689,16 @@ def away_tick():
             continue
         except Exception as e:  # noqa: BLE001  (trouble with one machine never stops the deliveries here)
             log("away-error", home=home, err=str(e)[:200])
+
+
+def away_start(wait=0.0):
+    """Try the waiting messages in a process of its own: a machine that hangs (up to 25 s a try) must not hold up the deliveries here."""
+    if not any(now() >= float((read_json(run_dir("away", h + ".json"), {}) or {}).get("next") or 0) for h in away_homes()):
+        return
+    p = subprocess.Popen([sys.executable, os.path.realpath(__file__), "pump", "--away"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(pro_home()))
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        p.wait(wait)
 
 
 def away_overdue(m):
@@ -2716,6 +2733,8 @@ def receive_check(w, home) -> dict:
         die("bad body or chain", 2)
     if "@" in frm or (frm == "pro" and kind != "note"):
         die("bad from", 2)  # a key speaks for its own home only
+    if "@" in back:
+        die("bad reply_to: an answer goes to the home that asked", 2)
     secs = w.get("deadline_s")
     secs = min(max(float(secs), 20.0), 7 * 86400.0) if isinstance(secs, (int, float)) and secs == secs else float(cfg()["deliver_deadline_s"])
     m = new_msg(wire_in(frm, home), to, task, kind, wire_in(back, home), [wire_in(x, home) for x in chain], w["body"], now() + (secs if kind == "task" else 3600))
@@ -2742,6 +2761,17 @@ def receive_urgent(to) -> str:
     if ok and 0 < cap <= len(urgent_queued(rec["session"])):
         return "%d urgent notes already wait for it" % cap
     return "yes" if ok else why
+
+
+def receive_requeue(m):
+    """`pros receive` may have died after it stored a message and before it queued it: the second copy repairs that."""
+    s = m.get("session")
+    if m["state"] != "queued" or m["to"] == "user" or not s:
+        return
+    if not any(d.is_dir() and any(d.glob("*-" + m["id"])) for d in (queue_dir(s), run_dir("delivering", s))):
+        queue_add(s, m)
+        if m.get("urgent"):
+            urgent_flag_set(s)
 
 
 def receive_close(m):
@@ -2776,7 +2806,11 @@ def receive(raw, home) -> dict:
         if old:
             if old.get("away_from") != home:
                 die("the id %s is taken" % m["id"], 4)
+            receive_requeue(old)
+            receive_close(old)
             return {"ok": True, "state": "have", "urgent": old.get("urgent_here")}  # sent again because our answer got lost: it counts once
+        if (m["kind"] == "reply" or m.get("outcome")) and not any(o.get("away") == home for o in all_msgs(task=m["task"], kind="task")):
+            die("no task %s was sent from here to %s" % (m["task"], home), 4)  # else one machine could answer for another
         if to != "user" and not adhoc_get(to):
             gate(to, "messaged")
             if m["kind"] == "task":
@@ -2820,7 +2854,7 @@ def cmd_receive(a):
     except UnicodeDecodeError:
         out = {"ok": False, "error": "not UTF-8"}
     print(json.dumps(out), flush=True)
-    if out.get("state") == "stored":
+    if out["ok"]:
         subprocess.Popen([sys.executable, os.path.realpath(__file__), "pump"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env=clean_env(), cwd=str(pro_home()))
     return 0
@@ -2838,8 +2872,9 @@ def start_wakes():
                     continue
                 was = find_session(m["to"])
                 if was and not m.get("fo_fresh"):
-                    m["wake_due"] = False
-                    save_msg(m)
+                    if m["kind"] == "task":  # its sender is told when the session dies; for a note or an answer the wake stays due until it is read
+                        m["wake_due"] = False
+                        save_msg(m)
                     continue  # it is awake: the usual delivery does the rest
                 problem = rerun_start(m)
                 m = get_msg(m["id"]) or m
@@ -3527,8 +3562,9 @@ def pump_inner():
                     for m in dead:
                         if try_failover(m, "died") or fail_last_attempt(m, "died"):
                             continue  # B2: re-run recorded (the start step tells the sender), or no attempt left
-                        notify(m["from"], m["task"], "%s died while handling task %s; summon it again to resend (marked possible duplicate); else it ends at its deadline" % (
-                            rec["name"], m["task"]), progress=True)  # not final: the task stays open and is resent on the next start
+                        how = "send it a note: that starts it, and it gets the task again" if m.get("away_from") else "summon it again to resend"
+                        notify(m["from"], m["task"], "%s died while handling task %s; %s (marked possible duplicate); else it ends at its deadline" % (
+                            rec["name"], m["task"], how), progress=True)  # not final: the task stays open and is resent on the next start
                     drop_queued_of_dead(rec)
                     continue
                 st = st_get(s)
@@ -4374,6 +4410,8 @@ def auto_reply(s, final, transcript=None, tasks=None):
             status = save_msg(m) or "stored"
         else:
             status = post(m) if (target == "user" or find_session(target) or adhoc_get(target) or peer_of(target)) else (save_msg(m) or "stored")
+            if status.startswith("refused"):
+                answer_refused(m, status)
         orig = get_msg(orig["id"]) or orig
         orig["state"], orig["answered_at"], orig["answered_by"] = "answered", now(), "auto-reply"
         save_msg(orig)
@@ -6443,6 +6481,8 @@ def cmd_reply(a):
         status = "stored (asker %s is not running)" % target
     else:
         status = post(m)  # stores the reply first; only then is the task marked answered
+        if status.startswith("refused"):
+            die("the answer was %s; task %s is still open: send another answer" % (status, a.task), 4)
     orig = get_msg(orig["id"]) or orig
     orig["state"], orig["answered_at"] = "answered", now()
     save_msg(orig)
@@ -7259,6 +7299,8 @@ def cmd_withdraw(a):
         print("withdrawn %s" % a.task)
         if any(m.get("tries") for m in taken):
             print("it was already sent to another machine that gave no answer: it may have arrived there")
+    elif running and ms[-1].get("away"):
+        print("task %s runs on: the machine of %s already has it, and withdraw does not reach there; send a note instead" % (a.task, ms[-1]["to"]))
     elif running:
         print("task %s runs on: %s already has it; its turn is not stopped" % (a.task, ms[-1]["to"]))
     else:
@@ -7317,8 +7359,11 @@ def script_id(path):
 def cmd_pump(a):
     """Internal: one maintenance pass, or (--loop) repeat until no professional has been alive for a minute.  0.9.0: the loop
     re-execs itself when its script changes on disk (seen live: a loop started before 0.8.7 timed out a task 0.8.7 extends)."""
-    if not a.loop:
+    if a.away:
         away_tick()
+        return 0
+    if not a.loop:
+        away_start(3)
         pump()
         return 0
     empty_since, me = None, os.path.realpath(__file__)
@@ -7330,7 +7375,7 @@ def cmd_pump(a):
             with contextlib.suppress(OSError):
                 os.execv(sys.executable, [sys.executable, me, "pump", "--loop"])
         try:
-            away_tick()
+            away_start()
             pump()
         except Exception as e:  # noqa: BLE001
             log("pump-loop-error", err=str(e))
@@ -8010,6 +8055,7 @@ def build_parser():
     sp.add_argument("--from", dest="sender", required=True, metavar="HOME", help="the home this key belongs to, as peers.json names it")
     sp = add("pump", cmd_pump, help=argparse.SUPPRESS)
     sp.add_argument("--loop", action="store_true")
+    sp.add_argument("--away", action="store_true")
     sp = add("attach", cmd_attach)
     sp.add_argument("name")
     sp = add("watch", cmd_watch, help="see every live professional side by side, read-only; with filters only the names that match")

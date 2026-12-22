@@ -105,9 +105,10 @@ shown only in the session that asked. `pros ask`/`wait` also read the reply dire
 | | |
 |---|---|
 | Address | `NAME` = the professional of the home NAME in `peers.json`, `NAME@HOME` = a helper beside it. A professional of this home wins over a peer of the same name |
-| Send | `post` sees the peer, stores and queues the message (`queue/away-HOME`), then `away_flush` gives the queue to `ssh HOST "pros receive"` one by one, oldest first. Not taken: again after 5, 10 .. 120 s, by whoever runs `pros pump` |
+| Send | `post` sees the peer, stores and queues the message (`queue/away-HOME`), then `away_flush` gives the queue to `ssh HOST "pros receive"` one by one, oldest first. Not taken: again after 5, 10 .. 120 s, by whoever runs `pros pump`, in a process of its own (`pump --away`) so that a hanging machine holds up nothing here |
 | Receive | sshd runs only `pros receive --from HOME`: one JSON message on stdin, one JSON line back. The sender may name only addresses of its own home. The receipt goes out once the message is stored; the start of a sleeping professional is the pump's work, tried again every 60 s |
 | Exactly once | The id is the sender's. A message that is there already gets `have`, so a lost receipt costs one more attempt, not a second run |
+| Trust | An answer, or the final note, of a task counts only if this home sent that task to that home. `reply_to` must be in the sender's home. Plain notes are free |
 | Urgent | The sender cannot know whether the other session is busy. The receiver decides (`receive_urgent`), sets the flag file, and says so in the receipt |
 | Limits | 2 MB per message; no `--fallback`; both sides keep their own copy of a task, and the answer closes both |
 

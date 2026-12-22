@@ -1,11 +1,12 @@
 """A stand-in for ssh: runs `pros receive` of the home that belongs to the host, as sshd's forced command would.
 
-FAKE_NET/<host>.json: {"env": {...}, "from": NAME, "mode": "" | "down" | "deaf" | "noise"}; deaf = the message arrives, the answer is lost;
+FAKE_NET/<host>.json: {"env": {...}, "from": NAME, "mode": "" | "down" | "deaf" | "noise" | "hang"}; deaf = the message arrives, the answer is lost;
 noise = the connection fails with a line that is not UTF-8."""
 import json
 import os
 import subprocess
 import sys
+import time
 
 args = sys.argv[1:]
 host = args[args.index("--") + 1]
@@ -16,6 +17,8 @@ with open(os.path.join(os.environ["FAKE_NET"], "ssh.log"), "a") as f:
 if d["mode"] == "down":
     print("ssh: connect to host %s port 22: Connection refused" % host, file=sys.stderr)
     sys.exit(255)
+if d["mode"] == "hang":
+    time.sleep(30)
 if d["mode"] == "noise":
     sys.stderr.buffer.write(b"connexion ferm\xe9e\n")
     sys.exit(255)
