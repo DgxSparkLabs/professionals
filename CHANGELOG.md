@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+- The README names `claude-selfcompact` as the recommended companion plugin and shows the one setting that loads it.
 - New: `pros watch [filter ..]` shows every live professional side by side, read-only. A filter is the start of a name, or a pattern with `*`.
   A pane opens when a matching session starts and closes when it ends; the first pane lists who is here and why each one is in its state.
   The view closes when its last watcher leaves. Tests: `tests/test_watch.py`.
 - Fixed: a task no longer closes while the professional's own helpers work. A turn that ended with a background subagent or workflow still
   running sent its status line as the final answer. The Stop hook's `background_tasks` list is read now: the message becomes a status and
   the task stays open. `pros wait --help` says that one wait lasts at most `max_ask_wait_s`.
+- Fixed: a task also closed early when a helper professional's answer arrived in the second its caller's turn ended: the helper's task was no
+  longer open and its answer not read yet, so the caller's progress line became the final answer. An unread answer keeps the task open now.
 - Fixed: a session without hooks could stay "not ready" although its prompt was there: the answer of `claude agents` was asked once per
   process and kept. It is asked again after 15 s, and every second while a session starts.
 - Fixed: `pros evaluate` refused every task that a professional had sent while it worked on a task of its own ("no task ... here"), so a

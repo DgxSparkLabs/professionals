@@ -133,6 +133,27 @@ class EarlyClose(Base):
         self.assertIn("waiting on 1 helper(s)", [m for m in self.msgs() if m["task"] == "t-sub" and m["kind"] == "status"][0]["body"])
         self.assertEqual(sorted(stop("All done.", [{"id": "m1", "type": "monitor", "status": "running"}])), ["reply", "status"])
 
+    def test_15_no_auto_reply_while_a_helpers_answer_is_still_unread(self):
+        """Seen live 2026-12-22: the helper's answer was queued in the second the lead's turn ended, so no task was open any more."""
+        self.summon("alpha")
+        self.summon("beta")
+        s = self.session("alpha")
+        self.ok("send", "alpha", "NOREPLY\nSLEEP 12", "--task", "t-race")  # alpha is in its turn while beta answers
+        self.wait_until(lambda: any(m["task"] == "t-race" and m["state"] == "injected" for m in self.msgs()), 15, "alpha has it")
+        self.ok("send", "beta", "NOREPLY", "--task", "t-part", as_pro="alpha")
+        self.ok("reply", "t-part", "part done", as_pro="beta")
+        self.assertEqual([m["state"] for m in self.msgs() if m["task"] == "t-part" and m["kind"] == "reply"], ["queued"])
+
+        def stop(final):
+            payload = json.dumps({"stop_hook_active": False, "session_id": "z", "last_assistant_message": final})
+            out = self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s}).stdout
+            return out, [m["kind"] for m in self.msgs() if m["task"] == "t-race" and m["kind"] != "task"]
+
+        out, kinds = stop("Beta is writing its part.")
+        self.assertIn("part done", out)  # the turn goes on with the answer
+        self.assertEqual(kinds, ["status"])
+        self.assertEqual(sorted(stop("All done.")[1]), ["reply", "status"])
+
 
 if __name__ == "__main__":
     unittest.main()

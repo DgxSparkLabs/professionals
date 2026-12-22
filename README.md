@@ -20,6 +20,12 @@ Install the Professionals system for me: run `claude plugin marketplace add DgxS
 
 You need Claude Code 2.1.224 or newer, `tmux` and `python3`. If one is missing, `pros doctor` says which and how to install it.
 
+Recommended with it: [claude-selfcompact](https://github.com/DgxSparkLabs/claude-selfcompact), a plugin that lets a long-running professional compact its own context at a good moment. Name it once in `~/.professionals/config.json` and every Claude session `pros` starts loads it:
+
+```json
+{"plugins": ["selfcompact@selfcompact=DgxSparkLabs/claude-selfcompact"]}
+```
+
 **Why it is safe:** everything runs on your machine, inside your own Claude Code permissions. Every request has a deadline, the number of live professionals is capped, and a message from a peer is a request, never an order. Details in [Safety and limits](#safety-and-limits).
 
 ## 60-second tour

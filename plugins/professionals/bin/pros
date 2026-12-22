@@ -3919,6 +3919,11 @@ def auto_reply(s, final, transcript=None, tasks=None):
         if sent:  # it delegated part of the work: the final message is a status; the reply comes when it answers after those end
             post_status(rec, orig, target, final, 0, "waiting on %s" % ", ".join(dict.fromkeys(c["to"] for c in sent)))
             return
+        mine = {c["task"] for c in all_msgs() if c["kind"] == "task" and c["from"] == me and (c.get("parent") == orig["id"] or c["created"] >= t_in)}
+        unread = [c for c in all_msgs() if c["to"] == me and c["state"] == "queued" and c["kind"] in ("reply", "note") and c["task"] in mine]
+        if unread:  # the answer to a part it delegated is here, but it has not read it yet: this turn end hands it over, so it is not done
+            post_status(rec, orig, target, final, 0, "%d message(s) about its own tasks still to read" % len(unread))
+            return
         bg = bg_commands(pane_pid(s)) if rec.get("proto", "claude") == "claude" else []
         if bg:  # 0.8.1: waiting on a command it started: the final message is a status, the reply comes when the work ends
             post_status(rec, orig, target, final, len(bg))
