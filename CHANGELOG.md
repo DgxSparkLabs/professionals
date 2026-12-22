@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Faster: waiting no longer burns a processor core. With 8,700 stored messages every look of `pros wait` (five a second) checked the date of
+  every message file and copied every message. Now the folder is walked only when its own time changed, and only the messages asked for are
+  copied (`all_msgs(task=..., kind=...)`). Measured on that folder: one look 147 ms -> 5 ms of processor time; a 20 s wait 17 s -> about 8 s, the
+  rest being the upkeep pass every waiting process runs every 2 s.
 - New: `pros send --now --kind note`. A busy professional reads it at its next tool call instead of at the end of its turn, which
   can be an hour. A PostToolUse (and PostToolUseFailure) hook returns it as `additionalContext` in the usual `[pro-msg]` form, with a first
   line that says what it is: a note that changes the running task, or one apart from it. Notes only: a task sent into a running

@@ -1041,7 +1041,7 @@ def live_for(name) -> list:
 
 
 def in_flight(name) -> bool:
-    return any(m["to"] == name and m["kind"] == "task" and m["state"] == "injected" for m in all_msgs())
+    return bool(all_msgs(to=name, kind="task", state="injected"))
 
 
 # --------------------------------------------------------------------------- tmux
@@ -1714,7 +1714,7 @@ def ctx_fail(rec, why):
 
 
 def ctx_has_open_task(rec) -> bool:
-    return any(m["to"] == rec["name"] and m["kind"] == "task" and m["state"] == "injected" for m in all_msgs())
+    return bool(all_msgs(to=rec["name"], kind="task", state="injected"))
 
 
 def ctx_tick(rec, state) -> bool:
@@ -2084,6 +2084,7 @@ def save_msg(m):
 
 _MSGS = {}  # the rows of this process: {"dir": msgs dir, "rows": {file name: [key, message]}}
 MSG_CACHE_MIN, MSG_CACHE_OLD_S = 64, 2.0  # new or changed files before the cache is written again; a younger file is read, not cached
+MSG_STAMP_OLD_NS = 100_000_000
 
 
 def msgs_cache():
@@ -2124,12 +2125,30 @@ def msg_copy(m):
     return c
 
 
-def all_msgs():
-    """Every stored message, oldest first; the rows are the caller's own.  A file is read again only when it changed (before:
-    every command read every file, four to seven times; with thousands of messages that was the time of a reply or a wait)."""
+def all_msgs(**only):
+    """The stored messages, oldest first; the rows are the caller's own.  `only` picks by field (task=..., kind=..., a tuple = any
+    of these) before anything is copied: with thousands of messages the copies are most of the cost of a wait."""
+    msgs_refresh()
+    rows = [r[1] for r in _MSGS["rows"].values()]
+    for k, v in only.items():
+        rows = [m for m in rows if m.get(k) in v] if isinstance(v, tuple) else [m for m in rows if m.get(k) == v]
+    return sorted(map(msg_copy, rows), key=lambda m: m["created"])
+
+
+def msgs_refresh():
+    """Bring this process's rows up to date.  A file is read again only when it changed, and the folder is not walked at all while
+    its own time stands still: save_msg replaces the file, which changes the folder's time (a wait looks five times a second)."""
     d = run_dir("msgs")
     if _MSGS.get("dir") != str(d):
         msgs_cache_load(d)
+    try:
+        at, stamp = time.time_ns(), os.stat(d).st_mtime_ns
+    except OSError:
+        at = stamp = 0
+    if stamp and _MSGS.get("stamp") == stamp:
+        return
+    # a change in the same clock tick as this look would leave the time as it is: trust only a time that is already a little old
+    _MSGS["stamp"] = stamp if at - stamp > MSG_STAMP_OLD_NS else None
     was, rows = _MSGS["rows"], {}
     try:
         with os.scandir(d) as it:
@@ -2153,7 +2172,6 @@ def all_msgs():
     fresh = sum(1 for n, r in rows.items() if n not in saved or r is not was.get(n))
     if saved - rows.keys() or fresh >= MSG_CACHE_MIN:  # a deleted message leaves the cache at once
         msgs_cache_save(rows)
-    return sorted((msg_copy(r[1]) for r in rows.values()), key=lambda m: m["created"])
 
 
 def prune_msgs(days=None) -> int:
@@ -2326,7 +2344,7 @@ def urgent_route(rec) -> tuple:
 
 def urgent_text(m) -> str:
     """One message as the PostToolUse hook shows it: a line that says what it is to the running work, then the usual [pro-msg] form."""
-    open_ = [x for x in all_msgs() if x["to"] == m["to"] and x["kind"] == "task" and x["state"] == "injected" and x["id"] != m["id"] and not x.get("turn_failed")]
+    open_ = [x for x in all_msgs(to=m["to"], kind="task", state="injected") if x["id"] != m["id"] and not x.get("turn_failed")]
     ids = sorted({x["task"] for x in open_})
     run = ("your running task%s %s" % ("s" if len(ids) > 1 else "", ", ".join(ids))) if ids else "your current work"
     same = [x["task"] for x in open_ if x["from"] == m["from"]]
@@ -2596,9 +2614,7 @@ def waiting(me, on, task, until):
 def current_task(me, task=None):
     """The incoming task `me` is working on (explicit id: any state; otherwise the latest injected one)."""
     best, live = None, []
-    for m in all_msgs():
-        if m["to"] != me or m["kind"] != "task":
-            continue
+    for m in all_msgs(to=me, kind="task"):
         if task is not None and m["task"] != task:
             continue
         if task is None:
@@ -2992,9 +3008,7 @@ def start_reruns():
 
     The start is a separate `pros summon` process with a clean environment: it takes the session lock itself, the caps and
     the allowlist apply as for any summon, and a start that fails keeps the re-run queued (for the next start or its deadline)."""
-    for r in all_msgs():
-        if not r.get("fo_start") or r["kind"] != "task":
-            continue
+    for r in all_msgs(kind="task", fo_start=True):
         try:
             with lock("fo-" + attempt_group(r), 0):
                 r = get_msg(r["id"]) or r
@@ -3085,7 +3099,7 @@ def pump_inner():
                             queue_release(d / f)
                 state, reason = live_state(rec)
                 if state == "gone":
-                    dead = [m for m in all_msgs() if m["to"] == rec["name"] and m["kind"] == "task" and m["state"] == "injected"]
+                    dead = all_msgs(to=rec["name"], kind="task", state="injected")
                     drop_session(rec, "died")
                     for m in dead:
                         if try_failover(m, "died") or fail_last_attempt(m, "died"):
@@ -3128,10 +3142,10 @@ def pump_inner():
                     adhoc_deliver(r)
             except Fail:
                 pass
-    for m in all_msgs():
-        if m["kind"] == "task" and m["state"] == "queued" and drop_if_too_old(m):
+    for m in all_msgs(kind="task", state=("queued", "injected")):
+        if m["state"] == "queued" and drop_if_too_old(m):
             continue
-        if m["kind"] == "task" and m["state"] in ("queued", "injected") and now() > m["deadline"] and not m.get("overdue"):
+        if m["state"] in ("queued", "injected") and now() > m["deadline"] and not m.get("overdue"):
             rec = find_session(m["to"])
             if m["state"] == "queued":
                 # The deadline counts from delivery. A task still waiting in the queue never expires; its sender is told once.
@@ -3160,8 +3174,8 @@ def pump_inner():
             last = " (attempt %d of %d; no attempts left)" % (attempt_no(m), max_attempts()) if max_attempts() > 1 and attempt_no(m) > 1 else ""
             notify(m["from"], m["task"], "timeout: task %s to %s got no answer by its deadline (target state: %s)%s" % (m["task"], m["to"], why, last),
                    outcome="dropped" if was_queued else "timeout")
-    for m in all_msgs():
-        if m["kind"] in ("reply", "note", "status") and m["state"] == "queued" and now() > m["deadline"]:
+    for m in all_msgs(kind=("reply", "note", "status"), state="queued"):
+        if now() > m["deadline"]:
             m["state"], m["fail_reason"] = "failed", "expired unread"
             save_msg(m)
             if m["kind"] != "status":  # a status has no msg_created event (event-v1), so no other event either
@@ -5946,7 +5960,7 @@ def reply_for(me, task):
     """The answer to my latest ask of `task`: the newest real reply since that ask, else the newest system note.
 
     A late real reply wins over the deadline note (T-X1); a reused task id never returns an earlier ask's reply (B1-2)."""
-    ms = all_msgs()
+    ms = all_msgs(task=task)
     asks = [m for m in ms if m["from"] == me and m["task"] == task and m["kind"] == "task"]
     since = asks[-1]["created"] if asks else 0
     got = [m for m in ms if m["to"] == me and m["task"] == task and m["kind"] in ("reply", "note") and m["created"] >= since
@@ -5958,7 +5972,7 @@ def reply_for(me, task):
 def wait_for(task, timeout, me=None, register=True):
     """Return (code, message-or-None).  0 reply, 3 pending, 5 target unusable."""
     me = me or self_name()
-    wid, t0, asked = "w-" + uuid.uuid4().hex[:8], time.monotonic(), [m for m in all_msgs() if m["from"] == me and m["task"] == task and m["kind"] == "task"]
+    wid, t0, asked = "w-" + uuid.uuid4().hex[:8], time.monotonic(), [m for m in all_msgs(task=task, kind="task") if m["from"] == me]
     tok, extra = audit_task(task)
     actor = "user" if me == "user" else "professional"
     audit_emit("wait_start", dict({"wait": wid, "caller": me, "task": tok, "target_msg": asked[-1]["id"] if asked else None, "timeout_s": min(timeout, cfg()["max_ask_wait_s"])}, **extra), actor=actor)
@@ -5998,7 +6012,7 @@ def urgent_for_wait(me) -> list:
 
 def wait_for_inner(task, timeout, me=None, register=True):
     me = me or self_name()
-    asked = [m for m in all_msgs() if m["from"] == me and m["task"] == task and m["kind"] == "task"]
+    asked = [m for m in all_msgs(task=task, kind="task") if m["from"] == me]
     target = asked[-1]["to"] if asked else None
     end = now() + min(timeout, cfg()["max_ask_wait_s"])
     last_pump, dialog_since = 0.0, None
@@ -6021,7 +6035,7 @@ def wait_for_inner(task, timeout, me=None, register=True):
                 last_pump = now()
                 with contextlib.suppress(Exception), audit_as(observer="wait"):
                     pump()
-                cur = [m for m in all_msgs() if m["from"] == me and m["task"] == task and m["kind"] == "task"]
+                cur = [m for m in all_msgs(task=task, kind="task") if m["from"] == me]
                 target = cur[-1]["to"] if cur else target  # a re-run on a fallback moves the wait to it (B2)
                 if target and not adhoc_get(target):  # a joined session answers when it can; only the deadline ends that wait
                     rec = find_session(target)
@@ -6049,7 +6063,7 @@ def ctx_words(t, rec, reason, m) -> str:
 
 
 def describe_target(task):
-    asked = [m for m in all_msgs() if m["task"] == task and m["kind"] == "task"]
+    asked = all_msgs(task=task, kind="task")
     if not asked:
         return "unknown task"
     t = asked[-1]["to"]
@@ -6082,7 +6096,7 @@ def final_state(code, r, task) -> tuple:
         return "open", "target unusable: %s; the task ends by its deadline: pros wait %s" % (describe_target(task), task)
     if code == 3 and _URGENT_WAIT:
         return "open", "your wait ended early: an urgent message for you arrived; the task is still open, its answer still comes: pros wait %s" % task
-    asked = [m for m in all_msgs() if m["task"] == task and m["kind"] == "task"]
+    asked = all_msgs(task=task, kind="task")
     rec = find_session(asked[-1]["to"]) if asked else None
     if rec and live_state(rec)[0] == "ctxfull":
         return "open", "your wait ended; %s; the task stays open: pros wait %s" % (describe_target(task), task)

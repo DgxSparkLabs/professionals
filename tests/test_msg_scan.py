@@ -4,6 +4,7 @@ import os
 import stat
 import time
 import unittest
+from unittest import mock
 
 from helpers import ProTestCase, load_pros, parallel
 
@@ -79,6 +80,49 @@ class MsgScan(ProTestCase):
         os.utime(p, ns=(was.st_atime_ns, was.st_mtime_ns))
         for m in (a, self.fresh()[0]):
             self.assertEqual([q["state"] for q in m.all_msgs() if q["id"] == x["id"]], ["bbbb"])
+
+    def test_an_unchanged_folder_is_not_walked_again(self):
+        self.put(5)
+        t = time.time() - 60
+        os.utime(self.m.run_dir("msgs"), (t, t))
+        m, walks = self.fresh()[0], []
+        real = os.scandir
+        with mock.patch.object(m.os, "scandir", lambda d: walks.append(d) or real(d)):
+            self.assertEqual([len(m.all_msgs()) for _ in range(6)], [5] * 6)
+            self.assertEqual(len(walks), 1)
+            self.m.save_msg(self.m.new_msg("a", "b", "t-new", "task", "a", ["a"], "x", time.time() + 99))
+            self.assertEqual(len(m.all_msgs()), 6)
+
+    def test_a_save_right_after_a_look_is_always_seen(self):
+        x = self.put(1)[0]
+        m = self.fresh()[0]
+        for i in range(400):  # save and look many times inside one clock tick
+            self.m.save_msg(dict(x, state="s%d" % i))
+            self.assertEqual(m.all_msgs()[0]["state"], "s%d" % i)
+
+    def test_a_folder_time_that_is_too_young_is_not_trusted(self):
+        x = self.put(1)[0]
+        m, d = self.fresh()[0], self.m.run_dir("msgs")
+        m.MSG_STAMP_OLD_NS = 60 * 10 ** 9  # however slow the machine is, the folder's time is "young" here
+        m.all_msgs()
+        was = os.stat(d)
+        self.m.save_msg(dict(x, state="late"))
+        os.utime(d, ns=(was.st_atime_ns, was.st_mtime_ns))  # the same tick: the folder's time did not move
+        self.assertEqual(m.all_msgs()[0]["state"], "late")
+
+    def test_picking_by_field_equals_filtering_all(self):
+        for to in ("b", "c"):
+            for st in ("queued", "injected", "answered"):
+                self.put(3, to=to, state=st)
+        self.put(2, fo_start=True)
+        m = self.fresh()[0]
+        ids = lambda rows: [q["id"] for q in rows]  # noqa: E731
+        every = m.all_msgs()
+        self.assertEqual(ids(m.all_msgs(to="c", state=("queued", "injected"))), ids(q for q in every if q["to"] == "c" and q["state"] != "answered"))
+        self.assertEqual(ids(m.all_msgs(fo_start=True)), ids(q for q in every if q.get("fo_start")))
+        self.assertEqual(len(m.all_msgs(fo_start=True)), 2)
+        m.all_msgs(to="c")[0]["state"] = "gone"
+        self.assertNotIn("gone", [q["state"] for q in m.all_msgs()])
 
     def test_a_row_changed_by_the_caller_does_not_stay(self):
         self.put(3)
