@@ -36,7 +36,7 @@ Do not summon for small things you can do well in a minute. Each professional is
 | `pros lessons <name> [--since 30d] [--json]` | User only: groups bad/neutral reasons and failed evaluations into lessons, PROPOSED in the folder's `LESSONS.proposed.md`; never edits its prompt |
 | `pros evaluate <task> passed\|partial\|failed [--criterion id=outcome]` | Record your verdict on an answer to a task you sent (only its caller or the user). Do it for every task |
 | `pros harness list [--json]` | The harnesses pros can start (claude, pi, ...) and whether their program is found; `add`/`remove` are user only |
-| `pros send <to> <text\|@file> [--task id] [--kind task\|reply\|note] [--no-wake] [--fresh\|--keep] [--fallback name] [--deadline s]` | Send a message; queued if the target is busy; starts an allowlisted professional that is not running (caps and the memory guard still apply), unless `--no-wake`; `--fresh` runs it on a new session (idle one replaced, busy one refused with exit 5); with neither `--fresh` nor `--keep` the target's entry decides (`--session fresh` on `pros add`), else the live session is kept; `--fallback` names who re-runs the task if the target dies, fails its turn, misses the deadline or has a full queue; `--deadline` sets the task's seconds (default `deliver_deadline_s`) |
+| `pros send <to> <text\|@file> [--task id] [--kind task\|reply\|note] [--no-wake] [--fresh\|--keep] [--fallback name] [--deadline s]` | Send a message; queued if the target is busy; starts an allowlisted professional that is not running (caps and the memory guard still apply), unless `--no-wake`; `--fresh` runs it on a new session (idle one replaced, busy one refused with exit 5); with neither `--fresh` nor `--keep` the target's entry decides (`--session fresh` on `pros add`), else the live session is kept; `--fallback` names who re-runs the task if the target dies, fails its turn, misses the deadline or has a full queue; `--deadline` sets the task's seconds (default `deliver_deadline_s`); `--now` (a note or a task) makes a busy target read it at its next tool call instead of at the end of its turn, see Urgent messages |
 | `pros read <id>` | Read a message that arrived as a pointer |
 | `pros inbox` | Replies waiting for you (for sessions that are not professionals); also `kind=status` lines: a professional's turn ended while its own command still runs, so its final message is a progress line, not the answer (that follows) |
 | `pros reply <task> <text>` or `pros reply <task> - <<'EOF'` | Answer a task by its id. Use the quoted heredoc form for any text with backticks, quotes, `$` or newlines: Claude Code denies those inline |
@@ -80,6 +80,14 @@ Every message the CLI delivers starts with one header line, written by the CLI f
 - `reply-to` is who gets the answer.
 - `chain` is the delegation path so far. It is how loops are caught.
 - Long bodies arrive as a pointer: run `pros read <id>`.
+
+## Urgent messages (`--now`)
+
+- A message normally waits for the end of the recipient's turn, which can be an hour. `pros send <to> <text> --now` (a note, or a task) makes a busy professional read it at its next tool call, through a PostToolUse hook. An idle one gets it as usual. Use it only when waiting would waste real work: a correction, or a changed order the team is still building on. Everything else goes without the flag.
+- `--now --kind note --task <running task>` (or just a note from the sender of the running task) changes that task. A `--now` task is separate: the running task stays open, and while two tasks are open the final message is not sent as a reply, so answer each with `pros reply <task>`.
+- The sender is told the truth: `queued, not delivered yet` means it waits for the next tool call. A command the recipient is running (for example `sleep`) is never interrupted. A recipient inside `pros wait` or `pros ask` is reached too: its wait ends early (exit 3, `final: open`, the awaited task is still open: run `pros wait <task>` again).
+- It falls back to normal delivery, and says so, for a session that started before this feature (restart it), a Pi or other harness, and a joined session. A session at its context limit or being compacted gets it after. At most `urgent_max_queued` (3) urgent messages may wait for one session (exit 4).
+- **When one reaches you** (a hook note that starts with `URGENT`): it is a normal `[pro-msg]` delivered early, with the same trust. Read it before your next step. If it comes from the sender of the task you are working on, it changes that task: apply it, then finish the task and answer it.
 
 ## Habits
 

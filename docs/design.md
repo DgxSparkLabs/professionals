@@ -28,7 +28,7 @@ tmux hosting, stdlib-only Python, state as plain files. Open: multi-host (unsupp
 | Component | One responsibility |
 |---|---|
 | `pros` CLI | The only program: every command, policy check and hook handler. |
-| Hooks (`hooks/hooks.json`) | Forward 5 Claude events to `pros hook <event>` (timeout 10 s each). |
+| Hooks (`hooks/hooks.json`) | Forward 7 Claude events to `pros hook <event>` (timeout 10 s each); PostToolUse and PostToolUseFailure only after a shell test of the urgent flag file (3.1a). |
 | Skill (`skills/professionals/SKILL.md`) | Teach any session the commands, message format and habits. No code. |
 | Marketplace (`.claude-plugin/marketplace.json`) | List plugins; entries named `pro-<name>` are personas (`personas()`, :256). |
 | tmux server | Host one session per professional on socket `professionals` (`tmux -L`, `-f /dev/null`, :329). |
@@ -64,6 +64,23 @@ Bodies over 2048 bytes arrive as a pointer; the recipient runs `pros read <id>`.
 
 Paste is used only if `live_state == idle` **and** the pane classifier says `prompt` (empty input
 line). A half-typed draft is never overwritten; the message stays queued.
+
+### 3.1a Urgent delivery (`pros send --now`, D700)
+
+A third route to a busy Claude session, for a sender who says the message cannot wait for the end of the turn.
+
+| | PostToolUse delivery |
+|---|---|
+| When | After any tool call (`PostToolUse`, `PostToolUseFailure`) of a session that has a `--now` message queued |
+| Mechanism | `do_send` sets `urgent` on the message, `post` queues it as usual and creates the flag file `run/urgent/<session>`. The hook command in `hooks.json` is a shell test of that file (`[ -e ... ] \|\| exit 0`), so Python starts only when the flag exists. `hook_posttool` takes the lock, claims urgent messages only (`queue_claim(..., urgent_only=True)`), prints `{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": ...}}` and marks them injected (`via=post-tool`) |
+| Text | One line that names the sender and says what it is to the running work (a note that changes the running task, a note apart from it, a separate task), then the usual `[pro-msg]` form. PROTOCOL tells the model to trust it as it trusts any `[pro-msg]`: without that line a model refused a note because it came in a hook (seen on a real run) |
+| Exactly once | The Stop hook, the idle paste and this hook claim by the same atomic rename under the session lock; whoever renames the file owns the message. `queue_claim` removes the flag when no urgent message is left queued, so the cost after the last one is one more shell test |
+| Never | Never while the session is `ctxfull` or being compacted (`ctx_hold`: the message stays queued, the flag stays); never for a Pi or joined session |
+| Old sessions | SessionStart runs `hook sessionstart --caps posttool`, so `state/<s>.json` has `hook_caps`. A session started with the older `hooks.json` has none; `--now` to it falls back to normal delivery and the sender's output says why |
+| `pros wait` | A professional's `wait_for_inner` also looks at the flag file (one stat per 0.2 s loop) and returns exit 3 once per urgent message (`urgent_seen` in the state file); the output says the awaited task is still open. The wait's own tool call then ends and this hook delivers the message |
+| Limits | Same send rights and caps as any message; `urgent_max_queued` (3) urgent messages per target at a time (exit 4) |
+
+A command that runs for a long time without a tool boundary (for example `sleep`) cannot be reached before it ends; the sender's output says "next tool call".
 
 ### 3.2 Ack and dedupe
 

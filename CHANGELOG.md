@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- New: `pros send --now` (a note, or a task). A busy professional reads it at its next tool call instead of at the end of its turn, which
+  can be an hour. A PostToolUse (and PostToolUseFailure) hook returns it as `additionalContext` in the usual `[pro-msg]` form, with a first
+  line that says what it is: a note that changes the running task, a note apart from it, or a separate task (the running task stays open;
+  while two tasks are open the final message is not an auto-reply, so each is answered with `pros reply <task>`). A professional waiting in
+  `pros wait` or `pros ask` is reached too: its wait ends early with exit 3 and says the awaited task is still open. A command it is running
+  (`sleep`) is never interrupted, and the sender is told "queued, not delivered yet". The Stop hook, the idle paste and the new hook claim by
+  the same rename under the session lock, so a message arrives once; state, audit events (`via` stays paste or stop-hook), `pros inbox` and
+  the `team` queued count stay true. Cost: the hook command tests for a flag file in the shell and starts Python only when a `--now` message
+  waits (about 3.4 ms per tool call measured, against 385 ms with Python). Safety: same send rights; at most `urgent_max_queued` (3) urgent messages
+  per target (exit 4); never into a session at its context limit or being compacted; sessions started before this version, Pi and joined
+  sessions get normal delivery and the sender is told why (SessionStart reports `--caps posttool`). PROTOCOL gains a line that an URGENT hook note is a
+  normal peer message, with a real run in mind: a model refused a note because it arrived in a hook. Tests: `tests/test_urgent.py` (the fake
+  claude gains `STEP`, `ASKW`, `FAKE_OLDHOOKS` and runs the commands of `hooks.json`).
 - Fix: `pros team --tree` left out professionals that had sent each other tasks once the call that started them was older than
   `--since`. They now show, starting at one that no other of them summoned. Tests: `tests/test_tank_features.py`.
 - New: tokens per task. `pros audit-trail NAME` (text and `--json`) shows what the agent spent on each task, from the moment the

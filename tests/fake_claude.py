@@ -14,12 +14,18 @@ and obeys commands found in the message body, one per line:
   NOREPLY            do not call pro reply
   CRASH              exit abruptly
   BG <n>             start a background Bash command (a shell like Claude Code's, under shell-snapshots/) that runs n seconds
+  STEP <n>           n tool calls of 0.4 s; each runs the PostToolUse hook of hooks.json like Claude Code (log STEP i, POSTHOOK rc, MIDCTX id kind)
+  ASKW <s> <who> <t> pros ask --wait <s>; logs ASKW <exit> <output>
+FAKE_OLDHOOKS=1: a session started with the older hook set (no PostToolUse hook, SessionStart without --caps).
 A typed prompt `RUN <pros args>` runs pros with those args (a plain session joining the bus: RUN join lead).
 Env switches: FAKE_REWAKE=1 emulate the asyncRewake Stop hook of hooks.json (`pros hook listen` in the background; exit 2 wakes
 the session with its stderr, without a prompt hook), FAKE_TRUST=1 trust dialog first, FAKE_IMPORTS=1 external-imports dialog, FAKE_FAIL=1 exit at once,
 FAKE_LIMIT=1 usage-limit banner, FAKE_CTX_FULL=1 (or a file $FAKE_DIR/<session>.fillctx) the context-limit notice and a refusal of everything but /compact
 (logs COMPACT <text> on /compact, CTXREJECT <text> on any other input; FAKE_CTX_COMPACT_S=n how long a compaction runs, FAKE_CTX_COMPACT_FAIL=1 the notice
 stays after it, FAKE_CTX_SELF=n the session compacts itself after n seconds, as a self-compact plugin would; every other typed text logs TYPED <text>), FAKE_NOHOOKS=1 never call hooks, FAKE_IGNORE_ENTER=n|all swallow the first n (or every) Enter.
+  STEP <n>           n tool calls (0.4 s each); each runs the PostToolUse hook of hooks.json like Claude Code (log STEP i, POSTHOOK rc, MIDCTX id kind)
+  ASKW <s> <who> <t> pros ask --wait <s>; logs ASKW <exit> <output>
+FAKE_OLDHOOKS=1: a session started with the older hook set (no PostToolUse, SessionStart without --caps).
 Logs go to $FAKE_DIR/<session>.log: START, ACT <id> [dup], MIDTURN <text>.
 """
 import json
@@ -126,6 +132,18 @@ class Session:
         r = subprocess.run([sys.executable, PRO, "hook", event], input=json.dumps(payload), capture_output=True, text=True)
         return r.stdout
 
+    def session_start(self):
+        """SessionStart as Claude Code runs it: the command of hooks/hooks.json (so its flags are the real ones); FAKE_OLDHOOKS: the older hook set."""
+        if os.environ.get("FAKE_NOHOOKS"):
+            return
+        if os.environ.get("FAKE_OLDHOOKS"):
+            self.hook("sessionstart", {})
+            return
+        root = os.path.dirname(os.path.dirname(PRO))
+        cmd = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        payload = {"session_id": self.sid, "transcript_path": self.transcript, "hook_event_name": "SessionStart"}
+        subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=root))
+
     def draw(self, extra=None):
         w = "\x1b[2J\x1b[H"
         lines = self.out[-8:]
@@ -213,7 +231,7 @@ class Session:
                 sys.stdout.write("\x1b[2J\x1b[HYou've hit your usage limit. Resets at 5pm\r\n")
                 sys.stdout.flush()
                 time.sleep(3600)
-            self.hook("sessionstart", {})
+            self.session_start()
             self.status("idle")
             self.full, self.self_at = bool(os.environ.get("FAKE_CTX_FULL")), None
             if self.full:
@@ -307,6 +325,101 @@ class Session:
                     return
                 sys.exit(1)
 
+    def post_tool(self, cur):
+        """PostToolUse as Claude Code runs it: the command of hooks/hooks.json through the shell, the tool result as JSON on stdin; the
+        additionalContext of its output is what the model reads next, so the messages in it are acted on now.  FAKE_OLDHOOKS: a session
+        started with the older hook set, which has no such hook."""
+        if os.environ.get("FAKE_NOHOOKS") or os.environ.get("FAKE_OLDHOOKS"):
+            return
+        root = os.path.dirname(os.path.dirname(PRO))
+        hooks = json.load(open(os.path.join(root, "hooks", "hooks.json")))["hooks"]
+        for ev in ("PostToolUse",):
+            for entry in hooks.get(ev, []):
+                for h in entry["hooks"]:
+                    payload = {"session_id": self.sid, "transcript_path": self.transcript, "hook_event_name": ev, "tool_name": "Bash",
+                               "tool_input": {"command": "true"}, "tool_response": {"stdout": "", "stderr": ""}, "tool_use_id": "toolu_fake"}
+                    r = subprocess.run(["sh", "-c", h["command"]], input=json.dumps(payload), capture_output=True, text=True,
+                                       env=dict(os.environ, CLAUDE_PLUGIN_ROOT=root))
+                    self.log("POSTHOOK %d" % r.returncode)
+                    try:
+                        ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"] if r.stdout.strip() else ""
+                    except (ValueError, KeyError):
+                        ctx = ""
+                    if ctx:
+                        with open(os.path.join(FAKE_DIR, self.name + ".midctx"), "a") as cf:
+                            cf.write(ctx + "\n=====\n")
+                        self.log("MIDCTX " + " ".join(x for x in ctx.split() if x.startswith("id=") or x.startswith("kind=")).replace("id=", "")[:80])
+                        for part in ctx.split("\n---\n"):
+                            self.exec_msg(part, cur, main=False)
+
+    def exec_msg(self, text, cur, main=True):
+        """Obey the commands of one message (the turn's prompt or one delivered by a PostToolUse hook).  cur = the turn's reply list and final text."""
+        import re
+        import shlex
+        m = re.search(r"\[pro-msg id=(m-[0-9a-f]+) from=(\S+) to=(\S+) task=(\S+) kind=(\S+)", text)
+        reply, noreply = (cur["reply"] if main else []), False
+        if m:
+            mid, frm, to, task, kind = m.groups()
+            self.log("ACT %s%s" % (mid, " dup" if "possible duplicate" in text else ""))
+            self.log("TEXT %s %d" % (mid, len(text)))
+            for line in text.splitlines()[1:]:
+                cmd, _, rest = line.partition(" ")
+                if cmd == "ECHO":
+                    reply.append(rest)
+                elif cmd == "SLEEP":
+                    self.midturn += self.read_input(float(rest))
+                elif cmd == "SEND":
+                    who, _, t = rest.partition(" ")
+                    subprocess.run([sys.executable, PRO, "send", who, t], capture_output=True, text=True)
+                elif cmd == "ASK":
+                    who, _, t = rest.partition(" ")
+                    r = subprocess.run([sys.executable, PRO, "ask", who, t, "--wait", "5"], capture_output=True, text=True)
+                    reply.append("ask-exit=%d %s" % (r.returncode, (r.stdout + r.stderr).replace("\n", " ")[:200]))
+                elif cmd == "STEP":  # STEP <n>: n tool calls of 0.4 s; each one runs the PostToolUse hook, as Claude Code does after a tool
+                    for i in range(int(rest)):
+                        time.sleep(0.4)
+                        self.log("STEP %d" % (i + 1))
+                        self.post_tool(cur)
+                elif cmd == "ASKW":  # ASKW <secs> <who> <text>: pros ask --wait <secs>; the exit code and output are logged
+                    secs, who, t = rest.split(" ", 2)
+                    r = subprocess.run([sys.executable, PRO, "ask", who, t, "--wait", secs], capture_output=True, text=True)
+                    self.log("ASKW %d %s" % (r.returncode, (r.stdout + r.stderr).replace("\n", " ")[:400]))
+                    self.post_tool(cur)
+                elif cmd == "FINAL":
+                    cur["final"] = rest
+                elif cmd == "WRITE":  # WRITE <path> <text>: a Write tool call lands in the transcript (and on disk)
+                    wp, _, wt = rest.partition(" ")
+                    with open(self.transcript, "a") as tf:
+                        tf.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+                            {"type": "tool_use", "name": "Write", "input": {"file_path": wp, "content": wt.replace("\\n", "\n")}}]}}) + "\n")
+                elif cmd == "PERMIT":  # PERMIT <s>: a tool permission dialog (card 1606) stays on screen <s> seconds or until Enter
+                    sys.stdout.write("\r\n Bash command\r\n   rm build.log\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n")
+                    sys.stdout.flush()
+                    end = time.time() + float(rest)
+                    while time.time() < end:
+                        r, _, _ = select.select([sys.stdin], [], [], max(0.0, end - time.time()))
+                        if r and "\r" in os.read(sys.stdin.fileno(), 64).decode(errors="replace"):
+                            break
+                    self.draw()
+                elif cmd == "NOREPLY":
+                    noreply = True
+                elif cmd == "CRASH":
+                    os._exit(9)
+                elif cmd == "BG":
+                    snap = os.path.join(FAKE_DIR, "shell-snapshots", "snapshot-bash-fake.sh")
+                    os.makedirs(os.path.dirname(snap), exist_ok=True)
+                    open(snap, "a").close()
+                    p = subprocess.Popen(["/bin/bash", "-c", "source %s 2>/dev/null || true && sleep %s && pwd -P >/dev/null" % (snap, rest)],
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    threading.Thread(target=p.wait, daemon=True).start()  # reaped when it ends, as Claude Code does
+                    with open(self.transcript, "a") as tf:
+                        tf.write(json.dumps({"type": "user", "toolUseResult": {"backgroundTaskId": "bg%d" % p.pid}}) + "\n")
+            if kind == "task" and not noreply:
+                body = " | ".join(reply) or "done"
+                subprocess.run([sys.executable, PRO, "reply", task, body], capture_output=True, text=True)
+            elif reply and not main:
+                cur["reply"].extend(reply)  # a mid-turn note's ECHO lines join the reply of the turn it reached
+
     def turn(self, text, active, rewake=False):
         import re
         import shlex
@@ -323,62 +436,14 @@ class Session:
             if text.startswith("RUN "):
                 r = subprocess.run([sys.executable, PRO] + shlex.split(text[4:]), capture_output=True, text=True)
                 self.log("RUN %d %s" % (r.returncode, (r.stdout + r.stderr).replace("\n", " ")[:300]))
-            m = re.search(r"\[pro-msg id=(m-[0-9a-f]+) from=(\S+) to=(\S+) task=(\S+) kind=(\S+)", text)
-            reply, noreply, final = [], False, ""
-            if m:
-                mid, frm, to, task, kind = m.groups()
-                self.log("ACT %s%s" % (mid, " dup" if "possible duplicate" in text else ""))
-                self.log("TEXT %s %d" % (mid, len(text)))
-                for line in text.splitlines()[1:]:
-                    cmd, _, rest = line.partition(" ")
-                    if cmd == "ECHO":
-                        reply.append(rest)
-                    elif cmd == "SLEEP":
-                        self.midturn += self.read_input(float(rest))
-                    elif cmd == "SEND":
-                        who, _, t = rest.partition(" ")
-                        subprocess.run([sys.executable, PRO, "send", who, t], capture_output=True, text=True)
-                    elif cmd == "ASK":
-                        who, _, t = rest.partition(" ")
-                        r = subprocess.run([sys.executable, PRO, "ask", who, t, "--wait", "5"], capture_output=True, text=True)
-                        reply.append("ask-exit=%d %s" % (r.returncode, (r.stdout + r.stderr).replace("\n", " ")[:200]))
-                    elif cmd == "FINAL":
-                        final = rest
-                    elif cmd == "WRITE":  # WRITE <path> <text>: a Write tool call lands in the transcript (and on disk)
-                        wp, _, wt = rest.partition(" ")
-                        with open(self.transcript, "a") as tf:
-                            tf.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                                {"type": "tool_use", "name": "Write", "input": {"file_path": wp, "content": wt.replace("\\n", "\n")}}]}}) + "\n")
-                    elif cmd == "PERMIT":  # PERMIT <s>: a tool permission dialog (card 1606) stays on screen <s> seconds or until Enter
-                        sys.stdout.write("\r\n Bash command\r\n   rm build.log\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n")
-                        sys.stdout.flush()
-                        end = time.time() + float(rest)
-                        while time.time() < end:
-                            r, _, _ = select.select([sys.stdin], [], [], max(0.0, end - time.time()))
-                            if r and "\r" in os.read(sys.stdin.fileno(), 64).decode(errors="replace"):
-                                break
-                        self.draw()
-                    elif cmd == "NOREPLY":
-                        noreply = True
-                    elif cmd == "CRASH":
-                        os._exit(9)
-                    elif cmd == "BG":
-                        snap = os.path.join(FAKE_DIR, "shell-snapshots", "snapshot-bash-fake.sh")
-                        os.makedirs(os.path.dirname(snap), exist_ok=True)
-                        open(snap, "a").close()
-                        p = subprocess.Popen(["/bin/bash", "-c", "source %s 2>/dev/null || true && sleep %s && pwd -P >/dev/null" % (snap, rest)],
-                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        threading.Thread(target=p.wait, daemon=True).start()  # reaped when it ends, as Claude Code does
-                        with open(self.transcript, "a") as tf:
-                            tf.write(json.dumps({"type": "user", "toolUseResult": {"backgroundTaskId": "bg%d" % p.pid}}) + "\n")
-                if kind == "task" and not noreply:
-                    body = " | ".join(reply) or "done"
-                    subprocess.run([sys.executable, PRO, "reply", task, body], capture_output=True, text=True)
+            cur = {"reply": [], "final": ""}
+            self.cur = cur
+            self.exec_msg(text, cur)
             for t in self.midturn:
                 self.log("MIDTURN " + t[:40])
             self.midturn = []
             self.working = False
-            out = self.hook("stop", {"stop_hook_active": active, "last_assistant_message": final})
+            out = self.hook("stop", {"stop_hook_active": active, "last_assistant_message": cur["final"]})
             try:
                 d = json.loads(out) if out.strip() else {}
             except ValueError:
