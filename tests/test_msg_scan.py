@@ -201,6 +201,20 @@ class MsgScan(ProTestCase):
         json.loads(self.cache().read_text())
         self.assertEqual([f for f in os.listdir(self.m.run_dir()) if f.endswith(".tmp")], [])
 
+    def test_waits_that_run_at_once_share_one_pass(self):
+        made = []
+        waits = [self.fresh()[0] for _ in range(4)]
+        for m in waits:
+            m.pump = lambda: made.append(1)
+        self.assertEqual([m.pump_shared() for m in waits], [True, False, False, False])
+        stamp = waits[0].run_dir("wait-pump.stamp")
+        old = os.path.getmtime(stamp) - 2.1
+        os.utime(stamp, (old, old))
+        self.assertTrue(waits[3].pump_shared())  # the one that made it may be gone: the next takes over
+        os.utime(stamp, (old + 9999, old + 9999))
+        self.assertTrue(waits[1].pump_shared())  # a clock that was set back never stops the passes
+        self.assertEqual(len(made), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

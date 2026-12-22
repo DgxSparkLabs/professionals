@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: each running `pros wait` made its own delivery pass over all sessions every 2 seconds, so eight waits at once kept more than one
+  core busy. Waits that run at once share one pass now.
 - Fixed: a task sent again after a refused start was stored a second time, so the professional later got the same order twice or three
   times. The copy that still waits is started now, with the later deadline.
 - The README names `claude-selfcompact` as the recommended companion plugin and shows the one setting that loads it.

@@ -3093,6 +3093,21 @@ def pump():
         return pump_inner()
 
 
+def pump_shared(gap=2.0):
+    """The pass of a wait.  A pass serves every session, so of all the waits that run at once one makes it and the others skip it:
+    each used to make its own, and eight waits kept more than one core busy.  The first look of the wait's owner still comes within `gap`."""
+    stamp = run_dir("wait-pump.stamp")
+    with contextlib.suppress(OSError):
+        if 0 <= now() - os.path.getmtime(stamp) < gap:
+            return False
+    with contextlib.suppress(OSError):
+        ensure_private(stamp.parent)
+        stamp.touch(mode=0o600)
+        os.utime(stamp)
+    pump()
+    return True
+
+
 def pump_inner():
     for rec in sessions():
         s = rec["session"]
@@ -6099,7 +6114,7 @@ def wait_for_inner(task, timeout, me=None, register=True):
             if now() - last_pump > 2:
                 last_pump = now()
                 with contextlib.suppress(Exception), audit_as(observer="wait"):
-                    pump()
+                    pump_shared()
                 cur = [m for m in all_msgs(task=task, kind="task") if m["from"] == me]
                 target = cur[-1]["to"] if cur else target  # a re-run on a fallback moves the wait to it (B2)
                 if target and not adhoc_get(target):  # a joined session answers when it can; only the deadline ends that wait
