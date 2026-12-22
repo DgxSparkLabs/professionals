@@ -5082,8 +5082,9 @@ def summon(name, scope, mode, model, allow_tools=False, fresh=False, fork=False,
                                                     hname, thinking)
             t_ready = now()
             ready, wwhy = wait_ready(rec, owned, c["ready_timeout_s"], folder)
-            log("start-timing", name=name, since_call=round(t_lock - t0, 2), global_lock=round(t_spawn - t_lock, 2), spawn=round(t_ready - t_spawn, 2),
-                ready=round(now() - t_ready, 2), ok=bool(ready))  # card: a send took > 60 s; this says which step
+            if now() - t0 > 10:  # a slow start only (a send once took > 60 s): which step took the time
+                log("start-timing", name=name, since_call=round(t_lock - t0, 2), global_lock=round(t_spawn - t_lock, 2), spawn=round(t_ready - t_spawn, 2),
+                    ready=round(now() - t_ready, 2), ok=bool(ready))
             if ready:
                 break
             pane = ANSI_ANY.sub("", capture(s))
