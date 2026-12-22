@@ -1054,6 +1054,26 @@ def tmux(*args, input=None, timeout=15):
         die("tmux timed out", 5)
 
 
+WIN_W, WIN_H = 200, 50  # a professional's window size; a smaller one can hide the input prompt, and then nothing is delivered
+
+
+def hold_size(s, start=False):
+    """Keep the session's window at WIN_W x WIN_H whatever clients attach: window-size manual (a watcher in a small pane, even a
+    read-only one, otherwise resizes it; seen live: 161x3, the prompt off screen, messages queued for ever).  Repairs a shrunk one."""
+    if start:
+        tmux("set-option", "-w", "-t", "=%s:" % s, "window-size", "manual")
+        return
+    r = tmux("display-message", "-p", "-t", "=%s:" % s, "#{window_width} #{window_height}")
+    try:
+        w, h = (int(x) for x in r.stdout.split())
+    except ValueError:
+        return
+    if w < WIN_W or h < WIN_H:
+        tmux("set-option", "-w", "-t", "=%s:" % s, "window-size", "manual")
+        tmux("resize-window", "-t", "=%s:" % s, "-x", str(max(w, WIN_W)), "-y", str(max(h, WIN_H)))
+        log("window-resized", session=s, was="%dx%d" % (w, h))
+
+
 def has_session(s: str) -> bool:
     return tmux("has-session", "-t", "=" + s).returncode == 0
 
@@ -2186,12 +2206,19 @@ def deliver_next(rec) -> bool:
     s = rec["session"]
     if rec.get("proto", "claude") != "claude":
         return False  # the bridge in that session delivers its own queue (an RPC prompt, never a paste)
+    hold_size(s)
     raw = capture(s, ansi=True)
-    if live_state(rec, raw)[0] != "idle" or classify_pane(raw) != "prompt":
+    state, why = live_state(rec, raw)
+    c = classify_pane(raw)
+    if state != "idle" or c != "prompt":
+        if state == "idle" and queue_len(s):  # free, yet nothing can be pasted: say why (team, the pump's note to the sender)
+            st_set(s, deliver_block="the pane shows %s, not an empty input prompt%s" % (c, " (%s)" % why if why else ""))
         return False
     m, dst = queue_claim(s)
     if not m:
         return False
+    if st_get(s).get("deliver_block"):
+        st_set(s, deliver_block="")
     ok = paste_deliver(rec, m)
     if ok:
         with contextlib.suppress(OSError):
@@ -2751,6 +2778,7 @@ def pump_inner():
                     start_auto_unblock(s)
                 if state == "idle":
                     deliver_next(rec)
+                    note_undelivered(rec)
         except Fail:
             continue
     for r in adhoc_all():
@@ -2813,6 +2841,44 @@ def pump_inner():
         pst.write_text(str(now()))
         with contextlib.suppress(Exception):
             prune_msgs()
+
+
+UNDELIVERED_S = 60  # a free session with a message queued this long has a delivery problem, not a busy turn
+
+
+def queued_msgs(s) -> list:
+    """[(seconds queued, message)] of a session's queue, oldest first (the file name starts with the queue time in ms)."""
+    qd, out = queue_dir(s), []
+    for f in sorted(os.listdir(qd)) if qd.is_dir() else []:
+        m = get_msg(f.split("-", 1)[1])
+        if m and m["state"] == "queued":
+            try:
+                out.append((now() - int(f.split("-", 1)[0]) / 1000.0, m))
+            except ValueError:
+                out.append((now() - m["created"], m))
+    return out
+
+
+def undelivered(rec) -> tuple:
+    """(count, reason) of messages a FREE session has not been given for UNDELIVERED_S, or (0, '')."""
+    old = [m for t, m in queued_msgs(rec["session"]) if t > UNDELIVERED_S]
+    if not old:
+        return 0, ""
+    return len(old), st_get(rec["session"]).get("deliver_block") or "no delivery attempt succeeded"
+
+
+def note_undelivered(rec):
+    """Pump: a free session that still has old queued messages is logged, and each sender is told once (never silent)."""
+    n, why = undelivered(rec)
+    if not n:
+        return
+    for t, m in queued_msgs(rec["session"]):
+        if t > UNDELIVERED_S and not m.get("undelivered_noted"):
+            m["undelivered_noted"] = True
+            save_msg(m)
+            log("undelivered", session=rec["session"], msg=m["id"], why=why)
+            notify(m["from"], m["task"], "task %s to %s is not delivered: %s is free, but %s; it stays queued (look: pros attach %s)" % (
+                m["task"], m["to"], m["to"], why, m["to"]), progress=True)
 
 
 def drop_if_too_old(m) -> bool:
@@ -3482,10 +3548,13 @@ def auto_reply(s, final, transcript=None):
         if len({m["task"] for m in live}) != 1:
             return  # none, or several in flight: only an explicit `pros reply <task>` can say which one
         orig = live[-1]
-        if any(c.get("parent") == orig["id"] and c["kind"] == "task" and c["state"] in ("queued", "injected")
-               for c in all_msgs()):
-            return  # it delegated part of the work and is waiting for that answer
         target = orig["reply_to"] or orig["from"]
+        t_in = orig.get("injected_at", orig["created"])
+        sent = [c for c in all_msgs() if c["kind"] == "task" and c["state"] in ("queued", "injected") and c["to"] not in ("user", me)
+                and c["to"] not in (orig.get("chain") or []) and (c.get("parent") == orig["id"] or (c["from"] == me and c["created"] >= t_in))]
+        if sent:  # it delegated part of the work: the final message is a status; the reply comes when it answers after those end
+            post_status(rec, orig, target, final, 0, "waiting on %s" % ", ".join(dict.fromkeys(c["to"] for c in sent)))
+            return
         bg = bg_commands(pane_pid(s)) if rec.get("proto", "claude") == "claude" else []
         if bg:  # 0.8.1: waiting on a command it started: the final message is a status, the reply comes when the work ends
             post_status(rec, orig, target, final, len(bg))
@@ -3515,11 +3584,12 @@ def auto_reply(s, final, transcript=None):
         log("auto-reply-error", err=str(e))
 
 
-def post_status(rec, orig, target, final, n):
+def post_status(rec, orig, target, final, n, what=""):
     """A kind=status message: stored for the recipient's inbox, never pasted, never a wake, never counted as the reply.
     The task stays open (injected), so the next turn end or `pros reply` answers it."""
     me = rec["name"]
-    body = "[status from the final message of %s: waiting on %d command(s) it started; the reply follows when they end]\n%s" % (me, n, final)
+    what = what or "waiting on %d command(s) it started" % n
+    body = "[status from the final message of %s: %s; the reply follows when they end]\n%s" % (me, what, final)
     m = new_msg(me, target, orig["task"], "status", me, orig["chain"], body, now() + 3600, parent=orig["id"])
     m["auto_reply"], m["project"] = True, rec.get("project", "")
     if orig.get("origin_session"):
@@ -3528,7 +3598,7 @@ def post_status(rec, orig, target, final, n):
     if target == "user":
         ensure(run_dir("inbox"))
         (run_dir("inbox") / m["id"]).write_text("")
-    log("auto-status", task=orig["task"], to=target, bg=n)
+    log("auto-status", task=orig["task"], to=target, bg=n, why=what)
 
 
 def start_cap_handoff(s):
@@ -4784,12 +4854,13 @@ def spawn_session(name, s, e, folder, persona, scope, project, workdir, mode, ex
             "PATH": harness_path(h) if pi else str(Path(__file__).resolve().parent) + os.pathsep + os.environ.get("PATH", "")}
     if os.environ.get("PRO_CLAUDE_BIN"):
         envs["PRO_CLAUDE_BIN"] = os.environ["PRO_CLAUDE_BIN"]
-    cmd = ["new-session", "-d", "-s", s, "-x", "200", "-y", "50", "-c", str(workdir)]
+    cmd = ["new-session", "-d", "-s", s, "-x", str(WIN_W), "-y", str(WIN_H), "-c", str(workdir)]
     for k, v in envs.items():
         cmd += ["-e", "%s=%s" % (k, v)]
     r = tmux(*cmd, "sh", "-c", shell)
     if r.returncode != 0:
         die("tmux could not start the session: " + (r.stderr or r.stdout).strip(), 5)
+    hold_size(s, start=True)
     rec = {"session": s, "name": name, "entry": name, "kind": e["kind"], "scope": scope, "project": str(project), "workdir": str(workdir),
            "summoner": summoner, "depth": depth, "started": now(), "mode": mode, "explicit_mode": bool(explicit), "allow_persona_tools": bool(allow_tools),
            "sandbox": sandboxed, "dropped_tools": dropped, "owned": owned, "session_id": sid, "run_id": "r-" + uuid.uuid4().hex[:12],
@@ -5004,10 +5075,15 @@ def summon(name, scope, mode, model, allow_tools=False, fresh=False, fork=False,
             note = ""
             if plan[0] in ("resume", "fork"):
                 note = "This session was resumed. Earlier tasks in this context are closed; answer only tasks delivered after this line."
+            t_lock = now()
             with lock("summon-global", 30):  # count + budget + start are one step, across all names
+                t_spawn = now()
                 rec, owned, dropped = spawn_session(name, s, e, folder, persona, scope, project, workdir, mode, bool(explicit_mode), model, allow_tools, plan, note,
                                                     hname, thinking)
+            t_ready = now()
             ready, wwhy = wait_ready(rec, owned, c["ready_timeout_s"], folder)
+            log("start-timing", name=name, since_call=round(t_lock - t0, 2), global_lock=round(t_spawn - t_lock, 2), spawn=round(t_ready - t_spawn, 2),
+                ready=round(now() - t_ready, 2), ok=bool(ready))  # card: a send took > 60 s; this says which step
             if ready:
                 break
             pane = ANSI_ANY.sub("", capture(s))
@@ -5390,12 +5466,16 @@ def cmd_team(a):
         act, bg = rec_activity(rec, state)
         if bg and not reason:
             reason = "turn over; %d command(s) it started still run (pid %s)" % (len(bg), ",".join(map(str, bg[:3])))
+        nund, why_und = undelivered(rec) if state == "idle" else (0, "")
+        if nund:
+            reason = "free, but %d unread message(s) not delivered: %s" % (nund, why_und)
         rows.append({"name": rec["name"], "session": s, "scope": rec["scope"], "state": state, "reason": reason, "activity": act, "bg": len(bg),
                      "harness": rec.get("harness", "claude"), "model": rec.get("model") or st.get("pi_model") or "", "thinking": rec.get("thinking") or "",
                      "guard": guard_of(rec.get("harness", "claude"), rec.get("model") or st.get("pi_model") or ""), "seen_model": st.get("seen_model", ""),
                      "task": st.get("task", "") if act in ("working", "waiting", "needs approval") else "", "summoner": rec.get("summoner", ""),
                      "age_s": int(now() - rec["started"]), "queued": queue_len(s), "denied": den,
-                     "workdir": rec["workdir"], "agents_status": agents_status().get(s, ""), "verdict": last_verdict(rec.get("entry") or rec["name"])})
+                     "workdir": rec["workdir"], "agents_status": agents_status().get(s, ""), "verdict": last_verdict(rec.get("entry") or rec["name"]),
+                     "undelivered": nund})
     rows += adhoc_rows()
     ms = all_msgs() if rows else []
     for r in rows:  # 0.8.1 (card 1601): what a working or waiting row works on, in words
@@ -5767,7 +5847,8 @@ def cmd_attach(a):
     rec = find_session(a.name)
     if not rec:
         die("%s is not running" % a.name)
-    print("tmux -L %s attach -t =%s    (detach with Ctrl-b d; add -r for read-only)" % (sock(), rec["session"]))
+    hold_size(rec["session"], start=True)  # any client may attach: the window keeps its size, so a small watcher pane never hides the prompt
+    print("tmux -L %s attach -t =%s    (detach with Ctrl-b d; add -r for read-only; the window stays %dx%d)" % (sock(), rec["session"], WIN_W, WIN_H))
     return 0
 
 

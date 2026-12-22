@@ -1,0 +1,107 @@
+"""Bugs found by running a think tank on pros: a watcher shrank the window (10), queued messages stayed silent (11),
+a turn end closed a task whose helpers were still working (12)."""
+import json
+import os
+import subprocess
+import time
+import unittest
+from helpers import *
+
+
+class Base(ProTestCase):
+    def session(self, name):
+        return [s for s in self.sessions_alive() if s == "pro-" + name or s.startswith("pro-%s--" % name)][0]
+
+    def size(self, s):
+        r = subprocess.run(["tmux", "-L", self.sock, "display-message", "-p", "-t", "=%s:" % s, "#{window_width}x#{window_height}"],
+                           capture_output=True, text=True)
+        return r.stdout.strip()
+
+    def watcher(self, s):
+        """A second tmux client, read-only, in a 161x3 pane of another server (what a viewer script does)."""
+        o = self.sock + "-watch"
+        self.addCleanup(subprocess.run, ["tmux", "-L", o, "kill-server"], capture_output=True)
+        cmd = "TMUX= tmux -L %s attach -f read-only,ignore-size -t =%s" % (self.sock, s)
+        subprocess.run(["tmux", "-L", o, "-f", "/dev/null", "new-session", "-d", "-s", "w", "-x", "161", "-y", "3", cmd], check=True)
+        self.wait_until(lambda: subprocess.run(["tmux", "-L", self.sock, "display-message", "-p", "-t", "=%s:" % s, "#{session_attached}"],
+                                               capture_output=True, text=True).stdout.strip() == "1", 10, "watcher attached")
+
+
+class WatcherShrink(Base):
+    def test_10_a_small_watcher_never_shrinks_the_window(self):
+        self.summon("alpha")
+        s = self.session("alpha")
+        self.watcher(s)
+        time.sleep(0.5)
+        self.assertEqual(self.size(s), "200x50")
+        r = self.ok("ask", "alpha", "ECHO seen", "--wait", "30")
+        self.assertIn("seen", r.stdout)
+
+    def test_10_a_shrunk_window_is_repaired_before_delivery(self):
+        self.summon("alpha")
+        s = self.session("alpha")
+        subprocess.run(["tmux", "-L", self.sock, "resize-window", "-t", "=%s:" % s, "-x", "161", "-y", "3"], check=True)
+        r = self.ok("ask", "alpha", "ECHO back", "--wait", "30")
+        self.assertIn("back", r.stdout)
+        self.assertEqual(self.size(s), "200x50")
+
+
+class SilentQueue(Base):
+    def test_11_a_free_session_that_cannot_take_a_message_says_so(self):
+        self.summon("alpha")
+        s = self.session("alpha")
+        subprocess.run(["tmux", "-L", self.sock, "send-keys", "-t", "=%s:" % s, "-l", "a human draft"], check=True)  # the box is not empty
+        time.sleep(0.5)
+        task = self.task_of(self.ok("send", "alpha", "ECHO hi").stdout)
+        self.pro("pump")
+        qd = os.path.join(self.home, "run", "queue", s)
+        f = os.listdir(qd)[0]
+        old = "%013d-%s" % (int((time.time() - 120) * 1000), f.split("-", 1)[1])
+        os.rename(os.path.join(qd, f), os.path.join(qd, old))  # queued two minutes ago
+        self.pro("pump")
+        row = json.loads(self.ok("team", "--json").stdout)[0]
+        self.assertIn("free, but 1 unread message(s) not delivered: the pane shows draft", row["reason"])
+        self.assertEqual(row["undelivered"], 1)
+        notes = [m for m in self.msgs() if m["kind"] == "note" and m["task"] == task]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("is not delivered", notes[0]["body"])
+        self.pro("pump")
+        self.assertEqual(len([m for m in self.msgs() if m["kind"] == "note" and m["task"] == task]), 1)  # told once
+        with open(os.path.join(self.home, "run", "log", "events.log")) as fh:
+            self.assertIn('"ev": "undelivered"', fh.read())
+
+
+class EarlyClose(Base):
+    def test_12_no_auto_reply_while_its_own_tasks_are_open(self):
+        self.summon("alpha")
+        self.summon("beta")
+        s = self.session("alpha")
+        # alpha gets a task, sends its own new task id to beta (no parent link), and ends its turn with a final message
+        self.ok("send", "alpha", "RUN_SEND\nNOREPLY", "--task", "t-top")
+        self.wait_until(lambda: any(m["task"] == "t-top" and m["state"] == "injected" for m in self.msgs()), 15, "alpha has it")
+        self.ok("send", "beta", "NOREPLY", "--task", "t-own", as_pro="alpha")
+        payload = json.dumps({"stop_hook_active": False, "session_id": "z", "last_assistant_message": "Started; beta works on part 2."})
+        self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s})
+        kinds = [m["kind"] for m in self.msgs() if m["task"] == "t-top" and m["kind"] != "task"]
+        self.assertEqual(kinds, ["status"])
+        self.assertIn("waiting on beta", [m for m in self.msgs() if m["task"] == "t-top" and m["kind"] == "status"][0]["body"])
+        self.assertEqual(self.pro("wait", "t-top", "--timeout", "2").returncode, 3)  # still open
+        self.ok("reply", "t-own", "part 2 done", as_pro="beta")
+        payload = json.dumps({"stop_hook_active": False, "session_id": "z", "last_assistant_message": "All done."})
+        self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s})
+        self.assertIn("All done.", self.ok("wait", "t-top", "--timeout", "5").stdout)
+
+    def test_12_a_task_back_up_the_chain_does_not_hold_the_reply(self):
+        self.summon("alpha")
+        s = self.session("alpha")
+        self.summon("beta")
+        self.ok("send", "alpha", "NOREPLY", "--task", "t-q", as_pro="beta")
+        self.wait_until(lambda: any(m["task"] == "t-q" and m["state"] == "injected" for m in self.msgs()), 15, "alpha has it")
+        self.ok("send", "beta", "NOREPLY", "--task", "t-back", as_pro="alpha")  # a question back to its caller: never waited on
+        payload = json.dumps({"stop_hook_active": False, "session_id": "z", "last_assistant_message": "Answer."})
+        self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s})
+        self.assertEqual([m["kind"] for m in self.msgs() if m["task"] == "t-q" and m["kind"] != "task"], ["reply"])
+
+
+if __name__ == "__main__":
+    unittest.main()

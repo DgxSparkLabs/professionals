@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fix: a watcher could shrink a professional's window. A second tmux client (even `attach -f read-only,ignore-size`) in a small pane
+  resized the window (seen: 161x3), the input prompt was off screen, and messages to an idle professional stayed queued with no
+  error. pros now holds every session window at 200x50 (`window-size manual`), repairs a shrunk one before each delivery, and
+  `pros attach` keeps that size. Tests: `tests/test_tank_fixes.py`.
+- Fix: undelivered messages are no longer silent. When a free session cannot take a message, pros records why; once a message has
+  waited 60 s on a free session, `pros team` shows "free, but N unread message(s) not delivered: <reason>" (`undelivered` in
+  `--json`), the event log has `undelivered`, and the sender gets one note. Tests: `tests/test_tank_fixes.py`.
+- Fix: a task closed too early. When a professional ended its turn while tasks it had sent to others (under any task id) were still
+  open, its final message became the reply and the caller's `pros wait` returned. Now that final message is a `kind=status`
+  ("waiting on X"), and the reply comes from the turn that ends after those tasks end (or `pros reply`). A task sent back to a
+  professional in the caller's chain never holds the reply, and the deadline still ends a task in every case.
+  `start-timing` events log how long each step of a session start took. Tests: `tests/test_tank_fixes.py`.
 - New: `pros withdraw TASK` takes back a task the sender no longer wants. A task still queued is removed from the queue and failed with "withdrawn by sender" (the sender gets a "dropped" note); one already delivered runs on, and the session is not touched (`runs on`, exit 0); an unknown or finished task exits 1 with the reason. It never waits on a busy session. Tests: `tests/test_withdraw.py`.
 - Fix: a queued task now has a maximum queue age, `queue_max_age_s` in `config.json` (default 21600, six hours; 0 turns it off). A task
   still queued that long after it was created fails with "queued too long, never delivered", and its sender gets a "dropped" note.
