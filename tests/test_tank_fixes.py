@@ -154,6 +154,30 @@ class EarlyClose(Base):
         self.assertEqual(kinds, ["status"])
         self.assertEqual(sorted(stop("All done.")[1]), ["reply", "status"])
 
+    def test_16_no_auto_reply_while_it_compacts_itself(self):
+        """Seen live 2026-12-22: a role queued its own compaction, ended the turn with a progress line, and that line closed its task."""
+        self.summon("alpha")
+        s = self.session("alpha")
+        self.ok("send", "alpha", "NOREPLY", "--task", "t-self")
+        self.wait_until(lambda: any(m["task"] == "t-self" and m["state"] == "injected" for m in self.msgs()), 15, "alpha has it")
+        path = os.path.join(self.tmp, "talk.jsonl")
+
+        def stop(final, *rows):
+            with open(path, "w") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows)
+            payload = json.dumps({"stop_hook_active": False, "session_id": "z", "last_assistant_message": final, "transcript_path": path})
+            self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s})
+            return sorted(m["kind"] for m in self.msgs() if m["task"] == "t-self" and m["kind"] != "task")
+
+        ask = {"type": "user", "message": {"content": "do it"}}
+        call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c1", "name": "mcp__selfcompact__self_compact", "input": {}}]}}
+        yes = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "content": "Compaction queued (when: asap)."}]}}
+        fed = {"type": "user", "message": {"content": "Stop hook feedback:\na note"}}
+        self.assertEqual(stop("I compact first.", ask, call, yes), ["status"])
+        self.assertEqual(stop("Read the note, now I compact.", ask, call, yes, fed), ["status", "status"])
+        wake = {"type": "system", "subtype": "compact_boundary"}
+        self.assertEqual(stop("All done.", ask, call, yes, wake, ask), ["reply", "status", "status"])
+
 
 if __name__ == "__main__":
     unittest.main()

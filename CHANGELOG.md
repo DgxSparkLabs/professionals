@@ -11,6 +11,8 @@
   the task stays open. `pros wait --help` says that one wait lasts at most `max_ask_wait_s`.
 - Fixed: a task also closed early when a helper professional's answer arrived in the second its caller's turn ended: the helper's task was no
   longer open and its answer not read yet, so the caller's progress line became the final answer. An unread answer keeps the task open now.
+- Fixed: a task also closed early when the professional queued its own compaction (the `claude-selfcompact` plugin) and ended the turn with a
+  progress line. The task stays open until the turn after the compaction.
 - Fixed: a session without hooks could stay "not ready" although its prompt was there: the answer of `claude agents` was asked once per
   process and kept. It is asked again after 15 s, and every second while a session starts.
 - Fixed: `pros evaluate` refused every task that a professional had sent while it worked on a task of its own ("no task ... here"), so a

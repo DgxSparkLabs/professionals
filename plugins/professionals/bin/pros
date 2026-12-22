@@ -3924,6 +3924,9 @@ def auto_reply(s, final, transcript=None, tasks=None):
         if unread:  # the answer to a part it delegated is here, but it has not read it yet: this turn end hands it over, so it is not done
             post_status(rec, orig, target, final, 0, "%d message(s) about its own tasks still to read" % len(unread))
             return
+        if transcript and compacts_itself(transcript):  # it saves its context first and is woken to go on: a progress line, not the answer
+            post_status(rec, orig, target, final, 0, "compacting its own context, then it goes on")
+            return
         bg = bg_commands(pane_pid(s)) if rec.get("proto", "claude") == "claude" else []
         if bg:  # 0.8.1: waiting on a command it started: the final message is a status, the reply comes when the work ends
             post_status(rec, orig, target, final, len(bg))
@@ -3955,6 +3958,41 @@ def auto_reply(s, final, transcript=None, tasks=None):
         log("auto-reply", task=orig["task"], to=target, status=status)
     except Exception as e:  # noqa: BLE001
         log("auto-reply-error", err=str(e))
+
+
+def compacts_itself(path) -> bool:
+    """True when the session asked for its own compaction (the selfcompact plugin's tool, answered "Compaction queued") and that
+    compaction has not run yet.  The plugin runs it after the turn and wakes the session.  A Stop hook that handed over a message
+    does not start a new turn here; a prompt or the compaction itself ends the search."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - 3_000_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    queued = set()  # tool results that said yes; the call itself comes earlier in the file
+    for ln in reversed(lines):
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("isSidechain"):
+            continue
+        if d.get("subtype") == "compact_boundary" or d.get("isCompactSummary"):
+            return False
+        msg = d.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if d.get("type") == "user" and isinstance(content, str) and not content.startswith("Stop hook feedback:"):
+            return False
+        for b in content if isinstance(content, list) else []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_result" and "Compaction queued" in json.dumps(b.get("content")):
+                queued.add(b.get("tool_use_id"))
+            if b.get("type") == "tool_use" and str(b.get("name")).endswith("self_compact") and b.get("id") in queued:
+                return True
+    return False
 
 
 def helpers_running(tasks) -> int:
