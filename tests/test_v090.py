@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unittest
 import json
 
 from helpers import ProTestCase, PRO
@@ -59,3 +60,7 @@ class Documented(ProTestCase):
             self.assertIn("## 0.9.0", f.read())
         with open(os.path.join(root, "docs", "spec", "spec.md")) as f:
             self.assertIn("re-execs itself when its script changes", f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()
