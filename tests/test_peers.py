@@ -265,7 +265,7 @@ class Peers(unittest.TestCase):
     def test_an_answer_given_while_the_peers_file_is_broken_still_goes_out(self):
         with open(os.path.join(self.b.home, "peers.json")) as f:
             good = f.read()
-        self.give(self.b, self.wire(body="SLEEP 30", id="m-aaaaaaaaaa"))
+        self.a.ok("send", "tester", "SLEEP 30", "--task", "t-1")
         self.b.wait_until(lambda: self.tasks(self.b)[-1]["state"] == "injected", 40, "the task to run")
         self.peers_file(self.b, "{")
         self.assertIn("status=queued", self.b.ok("reply", "t-1", "the answer", as_pro="tester").stdout)
