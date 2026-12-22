@@ -102,6 +102,23 @@ class EarlyClose(Base):
         self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s})
         self.assertEqual([m["kind"] for m in self.msgs() if m["task"] == "t-q" and m["kind"] != "task"], ["reply"])
 
+    def test_12_no_auto_reply_while_its_own_subagent_runs(self):
+        """Seen live 2026-12-22: a lead started a background subagent, ended its turn, and its status became the final answer."""
+        self.summon("alpha")
+        s = self.session("alpha")
+        self.ok("send", "alpha", "NOREPLY", "--task", "t-sub")
+        self.wait_until(lambda: any(m["task"] == "t-sub" and m["state"] == "injected" for m in self.msgs()), 15, "alpha has it")
+
+        def stop(final, tasks):
+            payload = json.dumps({"stop_hook_active": False, "session_id": "z", "last_assistant_message": final, "background_tasks": tasks})
+            self.ok("hook", "stop", input=payload, env={"PRO_SELF": "alpha", "PRO_SESSION": s})
+            return [m["kind"] for m in self.msgs() if m["task"] == "t-sub" and m["kind"] != "task"]
+
+        sub = {"id": "a1", "type": "subagent", "status": "running", "description": "check", "agent_type": "general-purpose"}
+        self.assertEqual(stop("A checker is running.", [sub]), ["status"])
+        self.assertIn("waiting on 1 helper(s)", [m for m in self.msgs() if m["task"] == "t-sub" and m["kind"] == "status"][0]["body"])
+        self.assertEqual(sorted(stop("All done.", [{"id": "m1", "type": "monitor", "status": "running"}])), ["reply", "status"])
+
 
 if __name__ == "__main__":
     unittest.main()

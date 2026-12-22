@@ -3895,7 +3895,7 @@ def turn_failed(mid, err=""):
     notify(m["from"], m["task"], "failed: task %s to %s: its turn ended with an error and no answer (%s)" % (m["task"], m["to"], err), outcome="failed")
 
 
-def auto_reply(s, final, transcript=None):
+def auto_reply(s, final, transcript=None, tasks=None):
     """A turn ended with exactly one live unanswered task and no delegation pending: its final message is the reply.
     Replies then never depend on a Bash rule matching `pros reply` (seen live: four denied multi-line replies)."""
     try:
@@ -3920,6 +3920,10 @@ def auto_reply(s, final, transcript=None):
         if bg:  # 0.8.1: waiting on a command it started: the final message is a status, the reply comes when the work ends
             post_status(rec, orig, target, final, len(bg))
             return
+        own = helpers_running(tasks)
+        if own:  # its own helpers (subagents, a workflow) still work and wake it when they end: a status too, not the reply
+            post_status(rec, orig, target, final, 0, "waiting on %d helper(s) it started" % own)
+            return
         body = "[auto-reply from the final message of %s]\n%s" % (me, final)
         for fp, text in turn_writes(transcript) if transcript else []:  # the reply command was refused: the file it wrote rides along
             body += "\n\n[file written this turn: %s]\n%s" % (fp, text)
@@ -3943,6 +3947,12 @@ def auto_reply(s, final, transcript=None):
         log("auto-reply", task=orig["task"], to=target, status=status)
     except Exception as e:  # noqa: BLE001
         log("auto-reply-error", err=str(e))
+
+
+def helpers_running(tasks) -> int:
+    """How many entries of the Stop hook's background_tasks are the session's own helpers (hooks docs, Stop input).
+    Shell commands are counted by bg_commands."""
+    return sum(1 for t in tasks if isinstance(t, dict) and t.get("type") in ("subagent", "workflow")) if isinstance(tasks, list) else 0
 
 
 def post_status(rec, orig, target, final, n, what=""):
@@ -3996,13 +4006,13 @@ def hook_stop(s, p, common):
         with lock(s, 3):
             blocks = st_get(s).get("blocks", 0) if p.get("stop_hook_active") else 0
             if blocks >= cap:
-                auto_reply(s, p.get("last_assistant_message"), p.get("transcript_path"))  # the capped turn's answer still goes out
+                auto_reply(s, p.get("last_assistant_message"), p.get("transcript_path"), p.get("background_tasks"))  # the capped turn's answer still goes out
                 st_set(s, state="idle", blocks=0, **common)
                 rec = get_rec(s)
                 if rec and queue_len(s):
                     start_cap_handoff(s)  # T113: delivered as soon as the session is idle; no note, nothing is stuck
                 return
-            auto_reply(s, p.get("last_assistant_message"), p.get("transcript_path"))
+            auto_reply(s, p.get("last_assistant_message"), p.get("transcript_path"), p.get("background_tasks"))
             if queue_len(s) and ctx_hold(s):  # 0.9.5: a full context takes no message; it stays queued until the compaction is over
                 st_set(s, state="idle", blocks=0, **common)
                 return
@@ -7382,7 +7392,7 @@ def build_parser():
     sp.add_argument("--json", action="store_true")
     sp = add("wait", cmd_wait)
     sp.add_argument("task")
-    sp.add_argument("--timeout", type=float, default=90)
+    sp.add_argument("--timeout", type=float, default=90, help="seconds to wait, at most max_ask_wait_s (config, default 100); the task stays open: run it again")
     sp = add("withdraw", cmd_withdraw, help="take back a task: removed if still queued, left running if already delivered")
     sp.add_argument("task")
     sp = add("stop", cmd_stop)
