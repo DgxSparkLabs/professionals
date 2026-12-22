@@ -2809,7 +2809,9 @@ def receive(raw, home) -> dict:
             receive_requeue(old)
             receive_close(old)
             return {"ok": True, "state": "have", "urgent": old.get("urgent_here")}  # sent again because our answer got lost: it counts once
-        if (m["kind"] == "reply" or m.get("outcome")) and not any(o.get("away") == home for o in all_msgs(task=m["task"], kind="task")):
+        # an answer needs a task that was sent there; a final note may also be about a note that was
+        if (m["kind"] == "reply" or m.get("outcome")) and not any(
+                o.get("away") == home and (o["kind"] == "task" or m["kind"] != "reply") for o in all_msgs(task=m["task"])):
             die("no task %s was sent from here to %s" % (m["task"], home), 4)  # else one machine could answer for another
         if to != "user" and not adhoc_get(to):
             gate(to, "messaged")

@@ -345,6 +345,16 @@ class Peers(unittest.TestCase):
         subprocess.run(["tmux", "-L", self.b.env["PRO_TMUX_SOCKET"], "kill-session", "-t", "=pro-tester"], check=True)
         self.b.wait_until(lambda: self.b.pro("pump") and [m["state"] for m in self.b.msgs() if m["body"] == "ECHO note"] == ["answered"], 60, "the note read after a new start")
 
+    def test_a_note_dropped_by_a_stop_is_told_to_its_sender(self):
+        self.b.config({"failover": False})
+        self.a.ok("send", "tester", "SLEEP 40")
+        self.b.wait_until(lambda: self.tasks(self.b)[0]["state"] == "injected", 40, "the task to run")
+        self.a.ok("send", "tester", "ECHO note", "--kind", "note", "--task", "t-note")
+        self.b.ok("pump")
+        self.b.ok("stop", "tester")
+        self.b.ok("pump")
+        self.a.wait_until(lambda: [m for m in self.a.msgs() if m["task"] == "t-note" and m.get("outcome") == "dropped"], 30, "the word that the note was dropped")
+
     def test_text_that_is_not_utf8_arrives_readable(self):
         self.a.ok("send", "tester", "ECHO bad\udcff", "--kind", "note")
         self.assertEqual([m["body"] for m in self.b.msgs()], ["ECHO bad?"])
