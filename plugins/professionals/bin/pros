@@ -2737,6 +2737,13 @@ def do_send(to, body, task=None, kind="task", reply_to=None, wake=False, fallbac
                 if waking and old["state"] == "queued":  # still waiting for its target: start it; an answered one needs nothing
                     wake_target(to, old, task)
                 return old, "duplicate"
+    if not task and kind == "task" and waking:  # sent again after a refused start: the copy that still waits is started, not doubled
+        for old in all_msgs():
+            if old["from"] == me and old["to"] == to and old["kind"] == "task" and old["state"] == "queued" and old["body"] == body and not find_session(to):
+                audit_refused("duplicate", to, old["task"])
+                old["deadline"] = max(old["deadline"], deadline)
+                save_msg(old)
+                return old, wake_target(to, old, old["task"], fresh)
     task = task or ("t-" + uuid.uuid4().hex[:8])
     if sum(1 for m in all_msgs() if m["task"] == task) >= c["task_msg_cap"]:
         die("task %s hit the message cap (%d)" % (task, c["task_msg_cap"]), 4)

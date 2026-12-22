@@ -144,6 +144,17 @@ class WakeOnMessage(ProTestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("kept", r.stdout)
 
+    def test_b3_sent_again_after_a_refused_start_is_one_task(self):
+        self.assertEqual(self.pro("send", "beta", "ECHO once", env={"FAKE_FAIL": "1"}).returncode, 5)
+        self.assertEqual(self.pro("send", "beta", "ECHO once", env={"FAKE_FAIL": "1"}).returncode, 5)
+        r = self.pro("send", "beta", "ECHO once", "--fresh")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ms = [m for m in self.msgs() if m["to"] == "beta" and m["kind"] == "task"]
+        self.assertEqual(len(ms), 1, ms)
+        r = self.pro("wait", ms[0]["task"], "--timeout", "20")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("once", r.stdout)
+
     def test_b3_not_listed_target_still_refused(self):
         r = self.pro("send", "nobody-here", "hi")
         self.assertEqual(r.returncode, 4)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a task sent again after a refused start was stored a second time, so the professional later got the same order twice or three
+  times. The copy that still waits is started now, with the later deadline.
 - The README names `claude-selfcompact` as the recommended companion plugin and shows the one setting that loads it.
 - New: `pros watch [filter ..]` shows every live professional side by side, read-only. A filter is the start of a name, or a pattern with `*`.
   A pane opens when a matching session starts and closes when it ends; the first pane lists who is here and why each one is in its state.
