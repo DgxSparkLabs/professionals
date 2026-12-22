@@ -142,6 +142,8 @@ class ProTestCase(unittest.TestCase):
         d = os.path.join(self.home, "run", "msgs")
         out = []
         for f in (os.listdir(d) if os.path.isdir(d) else []):
+            if f.startswith("."):
+                continue  # write_json's temporary file: half written until it replaces the message
             with open(os.path.join(d, f)) as fh:
                 out.append(json.load(fh))
         return sorted(out, key=lambda m: m["created"])

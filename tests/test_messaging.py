@@ -195,6 +195,9 @@ class Messaging(ProTestCase):
         acts = self.acts(s)
         for i in sent:  # duplicates are allowed only as marked resends
             plain = [a for a in acts if i in a and not a.endswith("dup")]
+            if i == sent[7]:  # the session was killed right after this send: the kill may win, then only the marked resend acts
+                self.assertTrue(len(plain) <= 1 and any(i in a for a in acts), (i, acts))
+                continue
             self.assertEqual(len(plain), 1, (i, acts))
         self.assertFalse([l for l in self.fake_log(s) if l.startswith("MIDTURN")])
 
