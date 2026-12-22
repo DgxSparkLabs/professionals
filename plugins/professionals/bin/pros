@@ -4034,7 +4034,7 @@ def agent_add_check(me, path, info, reg):
     own = pe["path"] if pe.get("kind") == "folder" else (rec or {}).get("workdir")
     roots = [str(Path(r).resolve()) for r in [own] + list(pe.get("add_roots") or []) + list(c.get("agent_add_roots") or []) if r]
     if not any(path == Path(r) or Path(r) in path.parents for r in roots):
-        die("%s may register only folders inside its own folder or its add roots (%s); %s is outside" % (me, ", ".join(roots) or "none", path), 4, "outside")
+        die("only the user may register %s: %s may register only folders inside its own folder or its add roots (%s)" % (path, me, ", ".join(roots) or "none"), 4, "outside")
     if info["code"] or info["allow"]:
         die("%s defines hooks, MCP servers or permission allow rules; only the user may register such a folder" % path, 4, "user_only")
     depth = int(pe.get("depth") or 0) + 1
@@ -4907,8 +4907,8 @@ def plugin_source_dir(sp):
     for pl in (market.get("plugins") or []) if isinstance(market, dict) else []:
         src = pl.get("source") if isinstance(pl, dict) and pl.get("name") == sp["plugin"] else None
         if isinstance(src, str):
-            p = (Path(loc) / src).resolve()
-            if str(p).startswith(str(Path(loc).resolve())) and p.is_dir():
+            p, base = (Path(loc) / src).resolve(), Path(loc).resolve()
+            if (p == base or base in p.parents) and p.is_dir():  # inside the clone (a sibling such as <clone>-evil is not)
                 return p
     return None
 
@@ -5095,7 +5095,7 @@ def spawn_session(name, s, e, folder, persona, scope, project, workdir, mode, ex
     rec = {"session": s, "name": name, "entry": name, "kind": e["kind"], "scope": scope, "project": str(project), "workdir": str(workdir),
            "summoner": summoner, "depth": depth, "started": now(), "mode": mode, "explicit_mode": bool(explicit), "allow_persona_tools": bool(allow_tools),
            "sandbox": sandboxed, "dropped_tools": dropped, "owned": owned, "session_id": sid, "run_id": "r-" + uuid.uuid4().hex[:12],
-           "harness": harness, "proto": h["proto"], "model": mdl or "", "thinking": think, "plugins": pdirs, "deny_subagents": nosub}
+           "harness": harness, "proto": h["proto"], "model": mdl or "", "thinking": think}
     if persona:
         rec["persona_hash"] = sha(persona["skill"])
     write_json(run_dir("sessions", s + ".json"), rec)
@@ -5943,15 +5943,15 @@ def short_num(n) -> str:
     return "%.1fM" % (n / 1e6) if n >= 10 ** 6 else "%.1fk" % (n / 1e3) if n >= 1000 else str(n)
 
 
-def team_extras(rows, ms, c):
+def team_extras(rows, ms, c, recs=()):
     """Adds to each team row: tokens of its current session, doing (its pending tool call), waiting_on (tasks it sent that are
     open), cause and cause_color."""
-    recs = {r["session"]: r for r in sessions()}
+    recs = {r["session"]: r for r in recs}  # the records cmd_team already read; the messages are the one read it made
     stuck_s = float(c.get("stuck_min") or 10) * 60
     for r in rows:
-        rec = recs.get(r["session"])
+        rec = recs.get(r.get("session"))
         tp = transcript_of(rec) if rec else None
-        r["tokens"] = transcript_tokens(tp, r["session"]) if tp else 0
+        r["tokens"] = transcript_tokens(tp, r.get("session")) if tp else 0
         kind, tool, inp, since = transcript_doing(tp) if tp and r.get("activity") == "working" else ("", "", {}, 0)
         if kind == "tool":
             kind, words = tool_words(tool, inp)
@@ -5963,8 +5963,8 @@ def team_extras(rows, ms, c):
 
 
 def cmd_team(a):
-    rows = []
-    for rec in sessions():
+    rows, recs = [], sessions()
+    for rec in recs:
         s = rec["session"]
         state, reason = live_state(rec)
         if state == "gone":
@@ -5992,7 +5992,7 @@ def cmd_team(a):
     titles = verdict_titles(ms)
     for r in rows:  # 0.8.6: what its verdicts say it does well and badly
         r["good_at"], r["weak_at"] = strengths(r["name"], titles) if r.get("scope") != "adhoc" else ([], [])
-    team_extras(rows, ms, cfg())
+    team_extras(rows, ms, cfg(), recs)
     if getattr(a, "tree", False):
         edges = call_edges(ms, parse_since(a.since) if a.since else 7200)
         if a.json:

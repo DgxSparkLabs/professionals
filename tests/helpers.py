@@ -84,11 +84,13 @@ class ProTestCase(unittest.TestCase):
             plugins.append({"name": "pro-" + n, "source": "./plugins/pro-" + n, "description": "fixture " + n, "tags": ["test"]})
         with open(os.path.join(self.mdir, ".claude-plugin", "marketplace.json"), "w") as f:
             json.dump({"name": "testpros", "owner": {"name": "t"}, "plugins": plugins}, f)
+        with open(os.path.join(self.tmp, "meminfo"), "w") as f:  # memory is not the test's to control: the memory guard sees 64 GB free
+            f.write("MemAvailable:   67108864 kB\n")
         self.sock = "protest-%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
-        self.config({"trusted_marketplaces": ["testpros"], "ready_timeout_s": 20, "ack_timeout_s": 6, "min_free_mb": 0})  # memory is not the test's to control
+        self.config({"trusted_marketplaces": ["testpros"], "ready_timeout_s": 20, "ack_timeout_s": 6})
         self.env = dict(os.environ, PRO_HOME=self.home, PRO_TMUX_SOCKET=self.sock, PRO_MARKETPLACE=self.mdir,
                         PRO_CLAUDE_BIN="%s %s" % (sys.executable, FAKE), FAKE_DIR=self.fakedir, FAKE_PRO=PRO,
-                        HOME=self.fakehome, PRO_NO_AUTO="1")
+                        HOME=self.fakehome, PRO_NO_AUTO="1", PRO_MEMINFO=os.path.join(self.tmp, "meminfo"))
         for k in SESSION_VARS:
             self.env.pop(k, None)
         self.addCleanup(self.cleanup)

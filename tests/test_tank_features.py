@@ -121,18 +121,21 @@ class Plugins(ProTestCase):
         os.makedirs(os.path.join(loc, ".claude-plugin"))
         os.makedirs(os.path.join(loc, "plugins", "tool"))
         with open(os.path.join(loc, ".claude-plugin", "marketplace.json"), "w") as f:
-            json.dump({"name": "m", "plugins": [{"name": "tool", "source": "./plugins/tool"}, {"name": "esc", "source": "../.."}]}, f)
+            json.dump({"name": "m", "plugins": [{"name": "tool", "source": "./plugins/tool"}, {"name": "esc", "source": "../.."},
+                                                {"name": "sib", "source": "../mkt-evil"}]}, f)
+        os.makedirs(os.path.join(self.tmp, "mkt-evil"))  # a sibling whose path starts with the clone's path
         root = os.path.join(self.fakehome, ".claude", "plugins")
         os.makedirs(root, exist_ok=True)
         with open(os.path.join(root, "known_marketplaces.json"), "w") as f:
             json.dump({"m": {"source": {"source": "github", "repo": "example/m"}, "installLocation": loc}}, f)
         d = self.make_folder("pe")
-        self.ok("add", d, "--plugin", "tool@m", "--plugin", "esc@m")
+        self.ok("add", d, "--plugin", "tool@m", "--plugin", "esc@m", "--plugin", "sib@m")
         r = self.summon("pe")
         dirs = self.plugin_dirs(self.argv_info("pro-pe")["argv"])
         self.assertIn(os.path.join(loc, "plugins", "tool"), dirs)
         self.assertEqual([x for x in dirs if x.startswith(self.tmp)], [os.path.join(loc, "plugins", "tool")])  # never a source outside the clone
         self.assertIn("esc@m not found", r.stderr)
+        self.assertIn("sib@m not found", r.stderr)
 
     def test_missing_plugin_warns_and_bad_spec_refused(self):
         d = self.make_folder("pm")
@@ -192,7 +195,7 @@ class AgentsAddAgents(ProTestCase):
         out = self.make_folder("elsewhere")
         r = self.pro("add", out, "--name", "x1", as_pro="lead")
         self.assertEqual(r.returncode, 4)
-        self.assertIn("outside", r.stderr)
+        self.assertIn("may register only folders inside its own folder", r.stderr)
         for flags in (["--allow", "Bash(rm*)"], ["--trust-code"], ["--mode", "default"], ["--force"], ["--deny-subagents", "off"]):
             r = self.pro("add", self.sub, "--name", "x2", *flags, as_pro="lead")
             self.assertEqual(r.returncode, 4, flags)
