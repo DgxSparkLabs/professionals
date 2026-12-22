@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a professional that had the words of the folder trust question in its shown output was reported as waiting for an approval.
 - Fixed: each running `pros wait` made its own delivery pass over all sessions every 2 seconds, so eight waits at once kept more than one
   core busy. Waits that run at once share one pass now.
 - Fixed: a task sent again after a refused start was stored a second time, so the professional later got the same order twice or three

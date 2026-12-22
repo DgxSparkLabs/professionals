@@ -1166,9 +1166,11 @@ def classify_pane(raw: str) -> str:
     tail = "\n".join(lines[-14:])
     if lines and EXITED_RE.match(lines[-1].strip()):  # 0.8.5: only the shell's own last line; "[pro: exited" in shown output is not an exit
         return "gone"
-    if "Yes, I trust this folder" in plain:
+    # Both questions come before the first prompt, so never above the bar of a running session: there the words are only shown output.
+    running = any("shift+tab to cycle" in l or "esc to interrupt" in l for l in lines[-3:])
+    if "Yes, I trust this folder" in plain and not running:
         return "trust"
-    if IMPORTS_RE.search(plain) and "Yes" in plain:
+    if IMPORTS_RE.search(plain) and "Yes" in plain and not running:
         return "imports"
     if LIMIT_RE.search(tail):
         return "limit"

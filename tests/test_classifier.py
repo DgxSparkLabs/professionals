@@ -19,6 +19,9 @@ def fx(name):
 class Classifier(unittest.TestCase):
     def test_real_fixtures(self):
         self.assertEqual(pro.classify_pane(fx("trust.txt")), "trust")
+        for bar in ("(shift+tab to cycle) · ← 1 agent", "(shift+tab to cycle) · esc to interrupt"):  # the words as shown output of a running session
+            for words in ("Yes, I trust this folder", "Allow external CLAUDE.md file imports? Yes"):
+                self.assertNotIn(pro.classify_pane("  1169: if \"%s\"\n─────\n❯ \n─────\n  ⏵⏵ bypass permissions on %s\n" % (words, bar)), ("trust", "imports"))
         self.assertEqual(pro.classify_pane(fx("idle.ansi")), "prompt")  # ghost suggestion is not a draft
         self.assertEqual(pro.classify_pane(fx("draft.ansi")), "draft")
         self.assertEqual(pro.classify_pane(fx("working.ansi")), "working")
