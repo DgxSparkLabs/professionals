@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: `pros team --tree` left out professionals that had sent each other tasks once the call that started them was older than
+  `--since`. They now show, starting at one that no other of them summoned. Tests: `tests/test_tank_features.py`.
 - Fix: a watcher could shrink a professional's window. A second tmux client (even `attach -f read-only,ignore-size`) in a small pane
   resized the window (seen: 161x3), the input prompt was off screen, and messages to an idle professional stayed queued with no
   error. pros now holds every session window at 200x50 (`window-size manual`), repairs a shrunk one before each delivery, and

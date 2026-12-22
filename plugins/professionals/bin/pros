@@ -5935,7 +5935,15 @@ def tree_lines(rows, edges, color=False) -> list:
         out.append(label(root, None) if root in by else root)
         seen.add(root)
         walk(root, "", 0)
-    return out
+    # professionals that sent each other tasks have no root among them: start at one that no other unseen name summoned
+    while True:
+        left = [n for n in dict.fromkeys(list(by) + list(kids)) if n not in seen]
+        if not left:
+            return out
+        top = min(left, key=lambda n: ((by.get(n) or {}).get("summoner") in left, -len(kids.get(n) or {}), n))
+        out.append(label(top, None))
+        seen.add(top)
+        walk(top, "", 0)
 
 
 def short_num(n) -> str:

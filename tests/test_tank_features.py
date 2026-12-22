@@ -316,6 +316,18 @@ class TeamTree(ProTestCase):
         colored = m.tree_lines(rows, edges, color=True)
         self.assertIn("\033[32mthinking\033[0m", colored[1])
 
+    def test_tree_keeps_professionals_that_called_each_other(self):
+        """The user's own call is outside the window and lead and walker sent each other tasks: nobody is a root, yet all show once."""
+        m = self.mod()
+        rows = [{"name": n, "summoner": by, "cause": "thinking", "cause_color": "working", "tokens": 0}
+                for n, by in (("helper", "walker"), ("lead", "user"), ("walker", "lead"))]
+        edges = [{"from": f, "to": t, "task": k, "state": "injected", "age_s": 9, "secs": 9}
+                 for f, t, k in (("lead", "walker", "t-1"), ("walker", "lead", "t-2"), ("walker", "helper", "t-3"))]
+        lines = m.tree_lines(rows, edges, color=False)
+        self.assertEqual([x for x in lines if x.startswith("lead  ")], ["lead  thinking"], lines)
+        self.assertEqual(sum("walker  " in x for x in lines), 1, lines)
+        self.assertEqual(sum("helper  " in x for x in lines), 1, lines)
+
     def test_live_tree_shows_who_waits_on_whom(self):
         self.summon("alpha")
         self.summon("beta")
