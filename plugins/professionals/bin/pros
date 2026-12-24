@@ -7882,7 +7882,7 @@ def entry_opt_args(sp, roots=False):
 
 
 def build_parser():
-    p = argparse.ArgumentParser(prog="pros", description="summon and message specialist Claude Code sessions")
+    p = argparse.ArgumentParser(prog="pros", description="summon and message specialist Claude Code sessions; every wait has a deadline")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name, fn, **kw):
