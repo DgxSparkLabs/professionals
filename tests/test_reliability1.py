@@ -13,15 +13,20 @@ import unittest
 from helpers import *
 
 
-def hold_lock(home, name, seconds):
+def hold_lock(home, name, seconds=None):
     os.makedirs(os.path.join(home, "run", "locks"), exist_ok=True)
     f = open(os.path.join(home, "run", "locks", name + ".lock"), "a+")
     fcntl.flock(f, fcntl.LOCK_EX)
+    done = threading.Event()
 
     def release():
-        time.sleep(seconds)
+        if seconds is None:
+            done.wait()
+        else:
+            time.sleep(seconds)
         f.close()
     t = threading.Thread(target=release)
+    t.done = done
     t.start()
     return t
 
@@ -76,10 +81,13 @@ class Reliability1(ProTestCase):
         self.summon("alpha", env=env)
         self.assertIn("pros-pump", subprocess.run(["tmux", "-L", self.sock, "ls", "-F", "#{session_name}"], capture_output=True, text=True).stdout)
         s = self.session("alpha")
-        t = hold_lock(self.home, s, 6)
-        r = self.ok("send", "alpha", "ECHO later", env=env)
-        self.assertIn("status=queued", r.stdout)  # the lock was busy, the message is stored
-        t.join()
+        t = hold_lock(self.home, s)  # held until send returns, so a slow start cannot outlive the lock
+        try:
+            r = self.ok("send", "alpha", "ECHO later", env=env)
+            self.assertIn("status=queued", r.stdout)  # the lock was busy, the message is stored
+        finally:
+            t.done.set()
+            t.join()
         self.wait_until(lambda: len(self.acts(s)) == 1, 15, "delivered by the pump loop with no pros command running")
 
     def test_3b_pump_loop_enforces_deadlines(self):
@@ -178,14 +186,15 @@ class Reliability1(ProTestCase):
         for n in ("alpha", "beta", "gamma"):
             self.summon(n)
         res = {}
-        tb = threading.Thread(target=lambda: res.update(b=self.pro("ask", "beta", "SLEEP 9\nNOREPLY", "--wait", "9", as_pro="alpha")))
+        tb = threading.Thread(target=lambda: res.update(b=self.pro("ask", "beta", "SLEEP 40\nNOREPLY", "--wait", "40", as_pro="alpha")))
         tb.start()
         time.sleep(1)
         tg = threading.Thread(target=lambda: res.update(g=self.pro("ask", "gamma", "SLEEP 3\nNOREPLY", "--wait", "3", as_pro="alpha")))
         tg.start()
         tg.join()  # the second ask is over; the first edge (alpha -> beta) must still be there
+        self.assertTrue(tb.is_alive(), "first ask ended before beta sent")
         r = self.pro("send", "alpha", "hi", "--task", "t-fresh", as_pro="beta")
-        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(r.returncode, 4, r.stderr)  # still running and exit 0 is a real fault
         self.assertIn("wait-for cycle", r.stderr)
         tb.join()
 

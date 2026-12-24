@@ -20,13 +20,13 @@ ProTestCase.sess = _sess
 
 class StartWindow(ProTestCase):
     def test_summon_window_s_sets_the_budget_window(self):
-        self.config({"summon_budget_per_hour": 1, "summon_window_s": 3})
+        self.config({"summon_budget_per_hour": 1, "summon_window_s": 30})
         self.summon("alpha")
         self.ok("stop", "alpha")
         r = self.pro("summon", "alpha")
         self.assertEqual(r.returncode, 4)
-        self.assertIn("per 3 s", r.stderr)
-        time.sleep(3.3)
+        self.assertIn("per 30 s", r.stderr)
+        time.sleep(30.3)
         self.summon("alpha")  # the start left the window
 
     def test_summon_budget_alias_wins(self):
