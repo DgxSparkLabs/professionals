@@ -26,7 +26,7 @@ Recommended with it: [claude-selfcompact](https://github.com/DgxSparkLabs/claude
 {"plugins": ["selfcompact@selfcompact=DgxSparkLabs/claude-selfcompact"]}
 ```
 
-**Why it is safe:** everything runs on your machine, inside your own Claude Code permissions. Every request has a deadline, the number of live professionals is capped, and a message from a peer is a request, never an order. Details in [Safety and limits](#safety-and-limits).
+**What it may do:** everything runs on your machine, and professionals start with every tool allowed (`bypassPermissions`), so they run commands and write files without asking you. Deny rules for credentials (`~/.ssh`, `~/.aws`, ...) and for your `deny_paths` stay in force. Stricter: `--mode dontAsk`. Every request has a deadline, the number of live professionals is capped, and a message from a peer is a request, never an order. Details in [Safety and limits](#safety-and-limits).
 
 ## 60-second tour
 
