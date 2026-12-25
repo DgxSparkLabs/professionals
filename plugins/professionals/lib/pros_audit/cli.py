@@ -167,6 +167,10 @@ def main(argv, home, require_user, now=None, out=None, err=None):
         return H.serve_cli(q, home, args.port, args.rotate, out, manage=args.manage, now=now)
     if args.sub == "status":
         env, render = q.status(), render_status
+        if ("error" in env and env["error"].get("code") == "store_unavailable"
+                and not getattr(args, "json", False) and not os.path.exists(store_path(home))):
+            print("no audit data yet; run: pros audit import", file=out)
+            return 0
     elif args.sub == "summary":
         env = q.call("query_metrics", _clean(args, ("since", "until", "group_by") + Q.FILTERS))
         render = render_summary

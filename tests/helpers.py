@@ -87,6 +87,7 @@ class ProTestCase(unittest.TestCase):
         with open(os.path.join(self.tmp, "meminfo"), "w") as f:  # memory is not the test's to control: the memory guard sees 64 GB free
             f.write("MemAvailable:   67108864 kB\n")
         self.sock = "protest-%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
+        os.makedirs(os.path.join(self.fakehome, ".claude"), exist_ok=True)  # no stored sign-in: a newcomer has none
         self.config({"trusted_marketplaces": ["testpros"], "ready_timeout_s": 20, "ack_timeout_s": 6})
         self.env = dict(os.environ, PRO_HOME=self.home, PRO_TMUX_SOCKET=self.sock, PRO_MARKETPLACE=self.mdir,
                         PRO_CLAUDE_BIN="%s %s" % (sys.executable, FAKE), FAKE_DIR=self.fakedir, FAKE_PRO=PRO,

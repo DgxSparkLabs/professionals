@@ -59,7 +59,9 @@ class WorkingWithActivity(ProTestCase):
 
     def test_same_cap(self):
         self.start({"deadline_extend_max_s": 1})
-        time.sleep(3.5)
+        first = float(self.task("t-w").get("first_deadline") or self.task("t-w")["deadline"])
+        while time.time() < first + 1.2:
+            time.sleep(0.1)
         self.ok("pump")
         self.assertTrue([n for n in self.notes("t-w") if n.startswith("timeout:")], self.notes("t-w"))
 

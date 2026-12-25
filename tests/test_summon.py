@@ -49,6 +49,18 @@ class Summon(ProTestCase):
         self.assertEqual(len(self.sessions_alive()), 1)
         self.assertEqual(self.fake_log(self.sessions_alive()[0]).count("START"), 1)
 
+    def test_summon_reuses_a_live_session_at_a_permission_dialog(self):
+        """Checker: summon of a live professional whose window shows a permission question.
+        Before: exit 0, reused=yes state=dialog.  The first-run screen stays the exception."""
+        self.summon("alpha")
+        self.ok("send", "alpha", "PERMIT 20\nECHO approved", "--task", "t-perm")
+        self.wait_until(lambda: [r for r in json.loads(self.ok("team", "--json").stdout) if r["name"] == "alpha"][0]["state"] == "dialog",
+                        15, "permission dialog")
+        r = self.pro("summon", "alpha")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("reused=yes", r.stdout)
+        self.assertIn("state=dialog", r.stdout)
+
     def test_untrusted_marketplace_refused(self):
         self.config({"trusted_marketplaces": []})
         r = self.pro("summon", "alpha")

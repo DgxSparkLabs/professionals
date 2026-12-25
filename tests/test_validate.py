@@ -66,7 +66,7 @@ class Validate(ProTestCase):
         self.assertEqual(self.pro("search", "nonexistentword").returncode, 1)
         self.assertIn("Audits widget", self.ok("show", "zed-auditor").stdout)
         self.assertIn("zed-auditor", self.ok("list").stdout)
-        self.assertEqual(self.pro("new", "zed-auditor", "--purpose", "again").returncode, 1)
+        self.assertEqual(self.pro("new", "zed-auditor", "--purpose", "Audits widget hardening again").returncode, 1)
 
     def test_new_uses_template_when_present_and_tools_string_is_parsed(self):
         t = os.path.join(self.mdir, "templates", "professional")

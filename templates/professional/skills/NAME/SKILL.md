@@ -33,7 +33,7 @@ One paragraph: the job this professional does and the result it produces.
 
 ## Tools
 
-Why each tool in the `tools:` line is needed. Nothing else is allowed.
+Why each tool in the `tools:` line is needed. In a stricter mode nothing else is allowed. In the default `bypassPermissions` mode the shell is not limited to this list.
 
 ## Definition of done
 

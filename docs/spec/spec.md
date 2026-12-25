@@ -152,7 +152,7 @@ Live, reaped and lost describe the process and are independent of the state abov
 ```
 
 - The header is written by the CLI, never by the sender. A header marker inside a body is rewritten so it cannot pose as one.
-- Answer a task with `pros reply <task> - <<'EOF' ... EOF`. A reply is final.
+- Answer a task with `pros reply <task> - <<'EOF' ... EOF`. What one asker sent under that id and what was delivered is one piece of work: one answer closes all of it. Different askers each get their own answer. A further reply, when no delivered question of that id is still open, is an addition.
 - Send with `pros send` (asynchronous; starts an allowlisted target that is not running, unless `--no-wake`) or `pros ask --wait N` (at most 100 seconds; continue with `pros wait`). Both take `--fallback <name>` (R4b).
 - A re-run (R4b) adds ` via=<name> attempt=<n>` at the end of the header.
 

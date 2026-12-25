@@ -6,6 +6,8 @@ Session mode (what `pro summon` starts inside tmux): draws a prompt box like the
 real TUI, accepts bracketed pastes + Enter, fires the same hooks (via `pros hook`)
 and obeys commands found in the message body, one per line:
   ECHO <text>        reply text
+  SHOW <text>        draw <text> as ordinary pane output (a log line, a grep hit, an answer)
+  LIMITNOW           draw the usage-limit banner on a session that is already running, with the input box and status bar still visible
   SLEEP <n>          stay busy n seconds
   SEND <who> <text>  pro send (async)
   ASK <who> <text>   pro ask --wait 5, appends its output to the reply
@@ -19,10 +21,11 @@ and obeys commands found in the message body, one per line:
 FAKE_OLDHOOKS=1: a session started with the older hook set (no PostToolUse hook, SessionStart without --caps).
 A typed prompt `RUN <pros args>` runs pros with those args (a plain session joining the bus: RUN join lead).
 Env switches: FAKE_REWAKE=1 emulate the asyncRewake Stop hook of hooks.json (`pros hook listen` in the background; exit 2 wakes
-the session with its stderr, without a prompt hook), FAKE_TRUST=1 trust dialog first (FAKE_TRUST_REPO=<dir>: the form for a repository), FAKE_IMPORTS=1 external-imports dialog, FAKE_FAIL=1 exit at once,
+the session with its stderr, without a prompt hook), FAKE_TRUST=1 trust dialog first (FAKE_TRUST_REPO=<dir>: the form for a repository), FAKE_IMPORTS=1 external-imports dialog, FAKE_FIRSTRUN=1 first-run text-style screen, FAKE_LOGIN=1 login-method screen, FAKE_FAIL=1 exit at once,
 FAKE_LIMIT=1 usage-limit banner, FAKE_CTX_FULL=1 (or a file $FAKE_DIR/<session>.fillctx) the context-limit notice and a refusal of everything but /compact
 (logs COMPACT <text> on /compact, CTXREJECT <text> on any other input; FAKE_CTX_COMPACT_S=n how long a compaction runs, FAKE_CTX_COMPACT_FAIL=1 the notice
 stays after it, FAKE_CTX_SELF=n the session compacts itself after n seconds, as a self-compact plugin would; every other typed text logs TYPED <text>), FAKE_NOHOOKS=1 never call hooks, FAKE_IGNORE_ENTER=n|all swallow the first n (or every) Enter.
+FAKE_RECORD_DELAY=n writes the assistant record n seconds after Stop (default 0.2). FAKE_PANE_WORKING=1 keeps the pane on working through that Stop; without it the pane clears before Stop.
   STEP <n>           n tool calls (0.4 s each); each runs the PostToolUse hook of hooks.json like Claude Code (log STEP i, POSTHOOK rc, MIDCTX id kind)
   ASKW <s> <who> <t> pros ask --wait <s>; logs ASKW <exit> <output>
 FAKE_OLDHOOKS=1: a session started with the older hook set (no PostToolUse, SessionStart without --caps).
@@ -121,6 +124,23 @@ class Session:
         with open(self.logf, "a") as f:
             f.write(line + "\n")
 
+    def stamp(self):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%03dZ" % int((time.time() % 1) * 1000)
+
+    def write_asst(self, content, stop, mid=None):
+        msg = {"role": "assistant", "content": content}
+        if mid:
+            msg["id"] = mid
+        if not os.environ.get("FAKE_NO_STOP_REASON"):
+            msg["stop_reason"] = stop
+        with open(self.transcript, "a") as tf:
+            tf.write(json.dumps({"type": "assistant", "timestamp": self.stamp(), "message": msg}) + "\n")
+
+    def write_user(self, content):
+        with open(self.transcript, "a") as tf:
+            tf.write(json.dumps({"type": "user", "timestamp": self.stamp(),
+                                 "message": {"role": "user", "content": content}}) + "\n")
+
     def status(self, s):
         with open(self.statusf, "w") as f:
             f.write(s)
@@ -129,6 +149,14 @@ class Session:
         if os.environ.get("FAKE_NOHOOKS"):
             return ""
         payload = dict(payload, session_id=self.sid, transcript_path=self.transcript)
+        if event == "stop" and os.environ.get("FAKE_KILL_STOP") and not os.path.exists(os.path.join(FAKE_DIR, "stop-ok")):
+            # Kill before the hook can write state, as a cancelled Stop hook does.
+            p = subprocess.Popen([sys.executable, PRO, "hook", event], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p.kill()
+            p.communicate()
+            self.log("STOPKILLED")
+            return ""
         r = subprocess.run([sys.executable, PRO, "hook", event], input=json.dumps(payload), capture_output=True, text=True)
         return r.stdout
 
@@ -223,6 +251,18 @@ class Session:
         tty.setraw(fd)
         try:
             sys.stdout.write("\x1b[?2004h")
+            if os.environ.get("FAKE_FIRSTRUN"):
+                sys.stdout.write("\x1b[2J\x1b[HLet's get started.\r\nChoose the text style that looks best:\r\n\r\n")
+                sys.stdout.write("\u276f 1. Dark mode\r\n  2. Light mode\r\n")
+                sys.stdout.flush()
+                time.sleep(3600)
+            if os.environ.get("FAKE_LOGIN"):
+                sys.stdout.write("\x1b[2J\x1b[HLogin\r\n\r\nSelect login method:\r\n\r\n")
+                sys.stdout.write("\u276f 1. Claude account with subscription\r\n")
+                sys.stdout.write("  2. Anthropic Console account\r\n")
+                sys.stdout.write("  3. 3rd-party platform\r\n\r\nEsc to cancel\r\n")
+                sys.stdout.flush()
+                time.sleep(3600)
             if os.environ.get("FAKE_TRUST"):
                 self.trust()
             if os.environ.get("FAKE_IMPORTS"):
@@ -363,10 +403,36 @@ class Session:
             mid, frm, to, task, kind = m.groups()
             self.log("ACT %s%s" % (mid, " dup" if "possible duplicate" in text else ""))
             self.log("TEXT %s %d" % (mid, len(text)))
-            for line in text.splitlines()[1:]:
+            self.log("NOW %s" % ("yes" if ' now "' in text else "no"))
+            cmds = {"ECHO", "SHOW", "LIMITNOW", "SLEEP", "SEND", "ASK", "STEP", "ASKW", "FINAL", "WRITE",
+                    "TEXTHOLD", "THINKEND", "TOOLHOLD", "PERMIT", "NOREPLY", "CRASH", "BG"}
+            raw_lines, lines, i = text.splitlines()[1:], [], 0
+            while i < len(raw_lines):
+                cmd0, _, rest0 = raw_lines[i].partition(" ")
+                if cmd0 == "FINAL":  # a final message may continue on the next lines, until the next command or the delivery footer
+                    parts = [rest0]
+                    i += 1
+                    while i < len(raw_lines) and raw_lines[i].partition(" ")[0] not in cmds and not raw_lines[i].startswith(
+                            ("When you begin", "(peer task", "This task has no job line", "(possible duplicate",
+                             "(previous attempt failed", "No answer is expected")):
+                        parts.append(raw_lines[i])
+                        i += 1
+                    lines.append("FINAL " + "\n".join(parts))
+                    continue
+                lines.append(raw_lines[i])
+                i += 1
+            for line in lines:
                 cmd, _, rest = line.partition(" ")
                 if cmd == "ECHO":
                     reply.append(rest)
+                elif cmd == "SHOW":  # SHOW <text>: ordinary output on the pane, as a log, a file or a search hit
+                    self.out.append(rest)
+                    self.draw()
+                    self.log("SHOW " + rest[:80])
+                elif cmd == "LIMITNOW":  # a real usage-limit notice in a session that is already running
+                    self.out.append("You've hit your usage limit. Resets at 5pm")
+                    self.draw()
+                    self.log("LIMITNOW")
                 elif cmd == "SLEEP":
                     self.midturn += self.read_input(float(rest))
                 elif cmd == "SEND":
@@ -390,9 +456,41 @@ class Session:
                     cur["final"] = rest
                 elif cmd == "WRITE":  # WRITE <path> <text>: a Write tool call lands in the transcript (and on disk)
                     wp, _, wt = rest.partition(" ")
-                    with open(self.transcript, "a") as tf:
-                        tf.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
-                            {"type": "tool_use", "name": "Write", "input": {"file_path": wp, "content": wt.replace("\\n", "\n")}}]}}) + "\n")
+                    tid = "toolu_write"
+                    self.write_asst([{"type": "tool_use", "id": tid, "name": "Write",
+                                      "input": {"file_path": wp, "content": wt.replace("\\n", "\n")}}], "tool_use")
+                    self.write_user([{"type": "tool_result", "tool_use_id": tid, "content": "ok"}])
+                elif cmd == "TEXTHOLD":  # TEXTHOLD <s> <text>: a line of text is on record, the next tool call is still being written
+                    secs, _, words = rest.partition(" ")
+                    self.write_asst([{"type": "text", "text": words}], "tool_use")
+                    self.working = False
+                    self.status("busy")
+                    self.draw()
+                    self.read_input(float(secs))
+                    self.working = True
+                    self.draw()
+                elif cmd == "THINKEND":  # THINKEND <s> <text>: end_turn on a thinking record; the text of that message comes later
+                    secs, _, words = rest.partition(" ")
+                    self.write_asst([{"type": "thinking", "thinking": "plan"}], "end_turn", "msg_think")
+                    self.working = False
+                    self.status("busy")
+                    self.draw()
+                    self.read_input(float(secs))
+                    self.write_asst([{"type": "text", "text": words}], "end_turn", "msg_think")
+                    self.working = True
+                    self.draw()
+                elif cmd == "TOOLHOLD":  # TOOLHOLD <s>: a long tool call; the pane goes quiet while the transcript still has the open call
+                    tid = "toolu_hold"
+                    self.write_asst([{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "sleep 30"}}], "tool_use")
+                    self.working = False
+                    self.status("busy")
+                    self.draw()
+                    self.read_input(float(rest))
+                    self.write_user([{"type": "tool_result", "tool_use_id": tid, "content": "ok"}])
+                    self.working = True
+                    self.status("busy")
+                    self.draw()
+                    self.log("TOOLHOLD")
                 elif cmd == "PERMIT":  # PERMIT <s>: a tool permission dialog (card 1606) stays on screen <s> seconds or until Enter
                     sys.stdout.write("\r\n Bash command\r\n   rm build.log\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n")
                     sys.stdout.flush()
@@ -428,11 +526,20 @@ class Session:
             self.working = True
             self.status("busy")
             self.out.append("> " + text.splitlines()[0][:70])
-            self.draw()
-            with open(self.transcript, "a") as tf:
-                tf.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+            late = float(os.environ.get("FAKE_LATE", 0))
+            if not late:
+                self.draw()
+                self.write_user(text)
+            else:
+                w, self.working = self.working, False
+                self.draw()
             if not rewake:
                 out = self.hook("userpromptsubmit", {"prompt": text})
+            if late:  # prompt hook done; record and spinner follow `late` seconds later
+                time.sleep(late)
+                self.working = True
+                self.draw()
+                self.write_user(text)
             rewake = False
             if text.startswith("RUN "):
                 r = subprocess.run([sys.executable, PRO] + shlex.split(text[4:]), capture_output=True, text=True)
@@ -443,8 +550,25 @@ class Session:
             for t in self.midturn:
                 self.log("MIDTURN " + t[:40])
             self.midturn = []
-            self.working = False
+            if not cur["final"] and os.environ.get("FAKE_CHATTY"):
+                cur["final"] = os.environ["FAKE_CHATTY"]
+            # Anthropic's hooks page: the transcript is written asynchronously and may lack the final message at Stop.
+            ended = cur["final"] or " | ".join(cur["reply"]) or "done"
+            delay = float(os.environ["FAKE_RECORD_DELAY"]) if "FAKE_RECORD_DELAY" in os.environ else 0.2
+            late_record = bool(os.environ.get("FAKE_LATE_RECORD") or delay)
+            hold_pane = bool(os.environ.get("FAKE_PANE_WORKING"))
+            if not late_record:
+                self.write_asst(ended, "end_turn")
+            # Late record stays the default. The pane stays on working through Stop only when a test asks.
+            if not hold_pane:
+                self.working = False
+                self.draw()
+            # No FINAL means the Stop hook carries no answer, so a NOREPLY turn stays open, as the old fake did.
             out = self.hook("stop", {"stop_hook_active": active, "last_assistant_message": cur["final"]})
+            if delay:
+                time.sleep(delay)
+            if late_record:
+                self.write_asst(ended, "end_turn")
             try:
                 d = json.loads(out) if out.strip() else {}
             except ValueError:
@@ -453,6 +577,7 @@ class Session:
                 text, active = d["reason"], True
                 rewake = True  # a Stop-hook continuation fires no UserPromptSubmit in Claude Code (it would reset the block count)
                 continue
+            self.working = False  # a test that held the pane working through Stop ends the turn now
             self.status("idle")
             self.draw()
             if os.environ.get("FAKE_REWAKE") and not os.environ.get("FAKE_NOHOOKS"):
