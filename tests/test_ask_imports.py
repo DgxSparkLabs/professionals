@@ -10,7 +10,7 @@ class AskAutoSummon(ProTestCase):
         self.assertEqual(self.sessions_alive(), [])
         r = self.ok("ask", "alpha", "ECHO hello", "--wait", "40")
         self.assertIn("hello", r.stdout)
-        self.assertIn("starting it", r.stderr)
+        self.assertIn("summoning", r.stderr)
         self.assertTrue(self.sessions_alive())
 
     def test_ask_never_summons_outside_allowlist(self):

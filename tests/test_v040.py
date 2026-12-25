@@ -91,10 +91,10 @@ class RuntimeGaps(ProTestCase):
 
     def test_b1d_audit_status_before_first_import_is_one_line(self):
         r = self.pro("audit", "status")
-        self.assertEqual(r.returncode, 0)
+        self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Traceback", r.stderr)
-        lines = [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
-        self.assertEqual(len(lines), 1, r.stdout + r.stderr)
+        lines = [x for x in r.stderr.splitlines() if x.strip()]
+        self.assertEqual(len(lines), 1, r.stderr)
         self.assertIn("pros audit import", lines[0])
 
 

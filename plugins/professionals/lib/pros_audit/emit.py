@@ -73,27 +73,8 @@ def _flag(home, why):
         pass
 
 
-def _details_path():
-    """Absolute path of a file that exists next to this install, so the notice works from any folder
-    and from the plugin cache (which has no repository docs/)."""
-    here = os.path.abspath(__file__)
-    root, skill = here, ""
-    for _ in range(8):
-        root = os.path.dirname(root)
-        docs = os.path.join(root, "docs", "audit-operations.md")
-        if os.path.isfile(docs):
-            return docs
-        readme = os.path.join(root, "README.md")
-        if os.path.isfile(readme):
-            return readme
-        cand = os.path.join(root, "skills", "professionals", "SKILL.md")
-        if not skill and os.path.isfile(cand):
-            skill = cand
-    return skill or os.path.dirname(os.path.dirname(os.path.dirname(here)))
-
-
 NOTICE = ("pros: audit capture is on (metadata only, stored locally in %s). Turn it off with PRO_AUDIT=off or "
-          "\"capture_mode\": \"off\" in %s. Details: %s. This notice is shown once.")
+          "\"capture_mode\": \"off\" in %s. Details: docs/audit-operations.md. This notice is shown once.")
 
 
 def _notice(home, actor):
@@ -110,8 +91,7 @@ def _notice(home, actor):
     finally:
         os.close(fd)
     try:
-        sys.stderr.write(NOTICE % (os.path.join(str(home), "audit"), os.path.join(str(home), "config.json"),
-                                  _details_path()) + "\n")
+        sys.stderr.write(NOTICE % (os.path.join(str(home), "audit"), os.path.join(str(home), "config.json")) + "\n")
     except Exception:  # noqa: BLE001
         pass
 

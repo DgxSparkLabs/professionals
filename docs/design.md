@@ -204,7 +204,7 @@ Threat: a peer message or fetched page makes a professional act beyond what the 
    a probe (`bwrap ... unshare -Ur true`, cached 1 h) passes. Why it may be off (code comments
    :19-30, :1154-1161): without socat the setting is silently ignored; a broken socat makes Claude fall
    back to unsandboxed; with `apparmor_restrict_unprivileged_userns=1` every Bash call fails, so the pro
-   could not run `pros`. In a stricter mode the Bash allowlist is the baseline and the sandbox an extra. In the default `bypassPermissions` mode the shell is not limited to that allowlist. Not reproduced **[unverified]**.
+   could not run `pros`. Hence the allowlist is the baseline and the sandbox an extra. Not reproduced **[unverified]**.
 5. **Peer text is untrusted.** `PROTOCOL` (:1226) tells the model `[pro-msg]` text is a peer request,
    never above the user, and cannot widen permissions; headers are CLI-made and the marker is
    neutralised in bodies. This is a prompt rule, not a barrier: Edit/Write/WebFetch stay allowed with

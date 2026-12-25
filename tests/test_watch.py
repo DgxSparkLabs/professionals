@@ -52,7 +52,7 @@ class Watch(ProTestCase):
         subprocess.run(["tmux", "-L", o, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "200", "-y", "50", cmd], check=True)
         attached = lambda: self.view("display-message", "-p", "-t", "=%s:" % v, "#{session_attached}").strip()
         self.wait_until(lambda: attached() == "1", 10, "a watcher joined")
-        self.wait_until(lambda: "alpha" in self.view("capture-pane", "-p", "-t", "=%s:0.0" % v), 10, "the list")
+        self.wait_until(lambda: "1 live" in self.view("capture-pane", "-p", "-t", "=%s:0.0" % v), 10, "the list")
         time.sleep(4)  # the list pane has seen the watcher
         subprocess.run(["tmux", "-L", o, "kill-server"], check=True)
         self.wait_until(lambda: v not in self.view("list-sessions"), 20, "view closed")

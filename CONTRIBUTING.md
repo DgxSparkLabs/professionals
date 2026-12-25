@@ -22,4 +22,4 @@ New professionals and fixes are welcome. Everything is reviewed through pull req
 
 ## Changing the core
 
-The `pros` command is `plugins/professionals/bin/pros` plus the Python package `plugins/professionals/lib/pros_audit/`, using only the standard library, and an embedded Node.js bridge for the `pi` harness. Add or extend a test in `tests/` with every behavior change, and run the whole suite before opening a pull request: `python3 -m unittest discover -s tests`.
+The `pros` command is a single Python 3 file using only the standard library. Add or extend a test in `tests/` with every behavior change, and run the whole suite before opening a pull request.

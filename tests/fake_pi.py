@@ -74,9 +74,6 @@ def run_prompt(text, sfile, read_line):
     if m:
         log("PROMPT %s%s" % (m.group(1), " dup" if "possible duplicate" in text else ""))
         log("TAIL %s" % text.strip().splitlines()[-1])
-        log("NOW %s" % ("yes" if ' now "' in text else "no"))
-        with open(os.path.join(FAKE_DIR, NAME + ".prompt"), "w") as pf:
-            pf.write(text)
     else:
         log("HUMAN %s" % text[:60])
     parts = []

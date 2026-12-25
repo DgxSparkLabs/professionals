@@ -65,7 +65,7 @@ class Registry(ProTestCase):
         self.assertNotIn("twice", self.listing())  # a new --name is a second entry since 0.7.1: tests/test_v071.py
 
     def test_home_and_symlink_refused(self):
-        os.makedirs(os.path.join(self.fakehome, ".claude"), exist_ok=True)  # helpers already creates home/.claude
+        os.makedirs(os.path.join(self.fakehome, ".claude"))
         r = self.pro("add", self.fakehome)
         self.assertEqual(r.returncode, 2)
         self.assertIn("too broad", r.stderr)

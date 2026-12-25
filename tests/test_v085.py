@@ -87,7 +87,7 @@ class AnsweredTasksStayClosed(ExitHelpers, ProTestCase):
         self.ok("send", "alpha", "NOREPLY\nthe work", "--task", "t-two")
         self.wait_until(lambda: [s for s, _ in self.states("t-two")] == ["injected"], 20, "first delivered")
         self.ok("send", "alpha", "NOREPLY\nadd-on to the same work", "--task", "t-two")
-        self.wait_until(lambda: self.pro("pump").returncode == 0 and [s for s, _ in self.states("t-two")] == ["injected"] * 2, 20, "add-on delivered")
+        self.wait_until(lambda: [s for s, _ in self.states("t-two")] == ["injected"] * 2, 20, "add-on delivered")
         self.ok("reply", "t-two", "done, both parts", as_pro="alpha")
         self.assertEqual(self.states("t-two"), [("answered", False)] * 2)
 
