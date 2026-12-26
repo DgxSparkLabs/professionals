@@ -8,7 +8,7 @@ New professionals and fixes are welcome. Everything is reviewed through pull req
 2. Scaffold: `pros new <name> --purpose "..." --tags a,b`, or copy `templates/professional/`.
 3. Write `plugins/pro-<name>/skills/<name>/SKILL.md` with the frontmatter (`name`, `description`, `tags`, `tools`, `model`, `may_summon`) and the sections Purpose, In scope, Out of scope, Delegate when, How I work, Tools, Definition of done.
 4. Add the entry to `.claude-plugin/marketplace.json`.
-5. Run `pros validate <name>` and `claude plugin validate plugins/pro-<name>`. Both must be clean.
+5. Run `pros validate <name>` and `claude plugin validate plugins/pro-<name>`. Both must finish without a problem.
 6. Try it: summon it, give it two in-scope tasks and one out-of-scope task, and check that it stays in scope and delegates the rest.
 7. Open a pull request with the practice results.
 
